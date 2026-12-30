@@ -70,7 +70,7 @@ Device names and addresses are visible on the local network. The code has not ha
 
 Choose **AudioAhoy** (English) or **GrajTam** (Polish). The apps share a protocol and version but have independent settings and update identities. Install the same brand for future updates. Users of the previous SoundFerry development builds should pair again.
 
-Check [Releases](https://github.com/mleczakm/soundferry/releases) for packages. If none are available yet, [build from source](#build).
+Check [Releases](https://github.com/mleczakm/audioahoy/releases) for packages. If none are available yet, [build from source](#build).
 
 - **Arch, Manjaro:** `sudo pacman -U audioahoy-*.pkg.tar.zst`
 - **Debian, Ubuntu, Mint:** `sudo apt install ./audioahoy_*.deb`
