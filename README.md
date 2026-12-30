@@ -32,6 +32,10 @@ A connection belongs to the two devices, not to their addresses. When either add
 - **Leaving and coming back:** after more than a minute away, SoundFerry reconnects by itself when the device rejoins, even at a new address. Keep the app running.
 - Both devices must be on the same local network. Some mesh systems put guests or 2.4 GHz devices on a separate one.
 
+## When sound devices misbehave
+
+There is no refresh button, because SoundFerry does that itself. It reopens the sound device when you switch outputs, headphones disconnect, the sound server restarts, the computer wakes from sleep, or a device freezes without reporting an error. Sound is usually back within one to four seconds.
+
 ## Sound quality
 
 - Lossless PCM at 16-bit/44.1 kHz, 24-bit/48 kHz or 24-bit/96 kHz, or Opus from 96 to 320 kbps.

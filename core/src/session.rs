@@ -54,6 +54,57 @@ struct Missing {
     tries: u8,
 }
 
+/// Notices when an open stream has quietly died: still open and no error, but
+/// no longer delivering anything. This happens on every desktop system after
+/// sleep, Bluetooth reconnects and driver hiccups, and used to be the user's
+/// cue to press "refresh".
+struct Watchdog {
+    /// Milliseconds since the session began.
+    beat: Arc<AtomicU64>,
+    sound: Arc<AtomicU64>,
+    opened: u64,
+    stall_tries: u32,
+    silence_tries: u32,
+}
+
+impl Watchdog {
+    fn new() -> Self {
+        Self { beat: Default::default(), sound: Default::default(), opened: 0, stall_tries: 0, silence_tries: 0 }
+    }
+
+    /// Call when the stream is (re)opened. Old callbacks keep the old counters.
+    fn opened(&mut self, now: u64) -> (Arc<AtomicU64>, Arc<AtomicU64>) {
+        self.beat = Arc::new(AtomicU64::new(0));
+        self.sound = Arc::new(AtomicU64::new(0));
+        self.opened = now;
+        (self.beat.clone(), self.sound.clone())
+    }
+
+    /// Whether to reopen the stream now. `silence_counts` also treats a long run
+    /// of pure digital silence as a possible fault. Reopening then costs nothing,
+    /// because there is nothing to interrupt. Waits grow if it doesn't help, since
+    /// the likelier explanation is that nothing is playing.
+    fn stuck(&mut self, now: u64, silence_counts: bool) -> bool {
+        let beat = self.beat.load(Relaxed);
+        if beat > self.opened + 1_000 {
+            self.stall_tries = 0;
+        }
+        if now.saturating_sub(beat.max(self.opened)) > 2_000 << self.stall_tries.min(4) {
+            self.stall_tries += 1;
+            return true;
+        }
+        let sound = self.sound.load(Relaxed);
+        if sound > 0 {
+            self.silence_tries = 0;
+        }
+        if silence_counts && now.saturating_sub(sound.max(self.opened)) > 10_000 << self.silence_tries.min(3) {
+            self.silence_tries += 1;
+            return true;
+        }
+        false
+    }
+}
+
 /// Recently sent audio, kept so lost packets can be sent again.
 struct SentRing(Vec<(u64, Vec<u8>)>);
 /// More than the longest buffer, even at the highest packet rate, so that a
@@ -88,6 +139,11 @@ pub(crate) struct Session {
     player: Mutex<Option<Arc<Mutex<Player>>>>,
     capture: Mutex<Option<Capture>>,
     playback: Mutex<Option<Box<dyn AudioStream>>>,
+    capture_watch: Mutex<Watchdog>,
+    playback_watch: Mutex<Watchdog>,
+    /// Set after sleep, when streams can't be trusted.
+    reopen: AtomicBool,
+    restarts: AtomicU64,
     missing: Mutex<(u64, BTreeMap<u64, Missing>)>,
     last_rx: Mutex<Instant>,
     last_ping: Mutex<Instant>,
@@ -109,6 +165,8 @@ pub struct SessionStatus {
     pub send_peak: f32,
     pub rtt_ms: f32,
     pub resent: u64,
+    /// Times a sound device was reopened automatically.
+    pub restarts: u64,
     pub error: Option<String>,
 }
 
@@ -139,6 +197,10 @@ impl Session {
             player: Mutex::new(None),
             capture: Mutex::new(None),
             playback: Mutex::new(None),
+            capture_watch: Mutex::new(Watchdog::new()),
+            playback_watch: Mutex::new(Watchdog::new()),
+            reopen: AtomicBool::new(false),
+            restarts: AtomicU64::new(0),
             missing: Mutex::new((0, BTreeMap::new())),
             last_rx: Mutex::new(now),
             last_ping: Mutex::new(now),
@@ -353,12 +415,17 @@ impl Session {
             return;
         }
         let io = self.io.lock().clone();
+        let now = self.epoch.elapsed().as_millis() as u64;
+        let all = self.reopen.swap(false, Relaxed);
         let mut problem = None;
         if let (Some(cfg), Some(src)) = (self.tx_cfg(), &io.capture) {
             let mut cap = self.capture.lock();
-            if cap.as_ref().map_or(true, |c| c.stream.needs_restart()) {
+            let mut dog = self.capture_watch.lock();
+            let had = cap.is_some();
+            if cap.as_ref().map_or(true, |c| all || c.stream.needs_restart() || dog.stuck(now, *src == CaptureSource::System)) {
+                self.restarts.fetch_add(had as u64, Relaxed);
                 *cap = None;
-                match Capture::open(self, cfg, src, io.latency) {
+                match Capture::open(self, cfg, src, io.latency, dog.opened(now)) {
                     Ok(c) => *cap = Some(c),
                     Err(e) => problem = Some(format!("Can't record: {e:#}")),
                 }
@@ -366,9 +433,12 @@ impl Session {
         }
         if let (Some(cfg), Some(dst)) = (self.rx_cfg(), &io.playback) {
             let mut pb = self.playback.lock();
-            if pb.as_ref().map_or(true, |p| p.needs_restart()) {
+            let mut dog = self.playback_watch.lock();
+            let had = pb.is_some();
+            if pb.as_ref().map_or(true, |p| all || p.needs_restart() || dog.stuck(now, false)) {
+                self.restarts.fetch_add(had as u64, Relaxed);
                 *pb = None;
-                match self.open_playback(cfg, dst, io.latency) {
+                match self.open_playback(cfg, dst, io.latency, dog.opened(now).0) {
                     Ok(p) => *pb = Some(p),
                     Err(e) => problem = Some(format!("Can't play: {e:#}")),
                 }
@@ -380,14 +450,26 @@ impl Session {
         }
     }
 
-    fn open_playback(&self, cfg: StreamCfg, dst: &PlaybackTarget, mode: LatencyMode) -> Result<Box<dyn AudioStream>> {
-        let player = Arc::new(Mutex::new(Player::new(cfg, mode)?));
-        let (p, shared) = (player.clone(), self.shared.clone());
+    fn open_playback(&self, cfg: StreamCfg, dst: &PlaybackTarget, mode: LatencyMode, beat: Arc<AtomicU64>) -> Result<Box<dyn AudioStream>> {
+        // Reopening the speaker must not throw away what is already buffered.
+        let kept = self.player.lock().clone();
+        let player = match kept {
+            Some(p) => p,
+            None => Arc::new(Mutex::new(Player::new(cfg, mode)?)),
+        };
+        let (p, shared, epoch) = (player.clone(), self.shared.clone(), self.epoch);
         let s = self.shared.backend.open_playback(dst, cfg.rate, mode.is_low(), Box::new(move |out, rate| {
+            beat.store(epoch.elapsed().as_millis() as u64, Relaxed);
             p.lock().pull(out, rate, shared.volume());
         }))?;
         *self.player.lock() = Some(player);
         Ok(s)
+    }
+
+    /// Reopens every sound device on this link.
+    pub fn restart_audio(self: &Arc<Self>) {
+        self.reopen.store(true, Relaxed);
+        self.shared.wake_audio(self);
     }
 
     pub fn stop_audio(&self) {
@@ -461,6 +543,7 @@ impl Session {
             send_peak: f32::from_bits(self.tx_peak.load(Relaxed)),
             rtt_ms: self.rtt_us.load(Relaxed) as f32 / 1000.0,
             resent: self.resent.load(Relaxed),
+            restarts: self.restarts.load(Relaxed),
             error: self.error.lock().clone(),
         }
     }
@@ -484,7 +567,8 @@ impl Drop for Capture {
 }
 
 impl Capture {
-    fn open(session: &Arc<Session>, cfg: StreamCfg, src: &CaptureSource, mode: LatencyMode) -> Result<Self> {
+    fn open(session: &Arc<Session>, cfg: StreamCfg, src: &CaptureSource, mode: LatencyMode, (beat, sound): (Arc<AtomicU64>, Arc<AtomicU64>)) -> Result<Self> {
+        let epoch = session.epoch;
         let mut enc = Encoder::new(cfg)?;
         // A quarter of a second at the highest rate we accept.
         let (mut tx, mut rx) = rtrb::RingBuffer::<f32>::new(192_000 / 4 * 2);
@@ -540,6 +624,11 @@ impl Capture {
         let wake = worker.thread().clone();
         let stream = session.shared.backend.open_capture(src, cfg.rate, mode.is_low(), Box::new(move |pcm, rate| {
             rate_in.store(rate, Relaxed);
+            let t = epoch.elapsed().as_millis() as u64;
+            beat.store(t, Relaxed);
+            if pcm.iter().any(|s| *s != 0.0) {
+                sound.store(t, Relaxed);
+            }
             // If the encoder has stalled this long, dropping is the right thing.
             let n = pcm.len().min(tx.slots()) & !1;
             if let Ok(c) = tx.write_chunk_uninit(n) {

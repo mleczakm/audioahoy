@@ -10,6 +10,13 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 struct Fake {
     heard: Arc<Mutex<Vec<f32>>>,
+    /// While set, open streams go quiet without reporting an error. Streams
+    /// opened afterwards work.
+    freeze: Arc<Mutex<Option<Instant>>>,
+}
+
+fn frozen(f: &Mutex<Option<Instant>>, opened: Instant) -> bool {
+    f.lock().is_some_and(|t| opened < t)
 }
 struct Handle(Arc<AtomicBool>);
 impl AudioStream for Handle {}
@@ -41,7 +48,9 @@ impl AudioBackend for Fake {
     fn open_capture(&self, src: &CaptureSource, rate: u32, _: bool, mut cb: CaptureFn) -> anyhow::Result<Box<dyn AudioStream>> {
         let hz = if *src == CaptureSource::Microphone { 440.0 } else { 1000.0 };
         let mut n = 0u64;
+        let (freeze, opened) = (self.freeze.clone(), Instant::now());
         Ok(paced(rate, 240, move |frames| {
+            if frozen(&freeze, opened) { return; }
             let b: Vec<f32> = (0..frames).flat_map(|_| {
                 let v = (n as f64 * hz * std::f64::consts::TAU / rate as f64).sin() as f32 * 0.5;
                 n += 1;
@@ -52,7 +61,9 @@ impl AudioBackend for Fake {
     }
     fn open_playback(&self, _: &PlaybackTarget, _: u32, _: bool, mut cb: PlaybackFn) -> anyhow::Result<Box<dyn AudioStream>> {
         let heard = self.heard.clone();
+        let (freeze, opened) = (self.freeze.clone(), Instant::now());
         Ok(paced(48_000, 192, move |frames| {
+            if frozen(&freeze, opened) { return; }
             let mut b = vec![0.0; frames * 2];
             cb(&mut b, 48_000);
             heard.lock().extend(b);
@@ -63,14 +74,22 @@ impl AudioBackend for Fake {
 }
 
 fn node(name: &str, pin: &str, host: bool) -> (Arc<Node>, Arc<Mutex<Vec<f32>>>) {
+    let (n, h, _) = node_with_freeze(name, pin, host);
+    (n, h)
+}
+
+type Freeze = Arc<Mutex<Option<Instant>>>;
+
+fn node_with_freeze(name: &str, pin: &str, host: bool) -> (Arc<Node>, Arc<Mutex<Vec<f32>>>, Freeze) {
     let b = Fake::default();
+    let freeze = b.freeze.clone();
     let heard = b.heard.clone();
     let host = HostConfig {
         share: host.then_some(CaptureSource::System),
         play: host.then_some(PlaybackTarget::Default),
         latency: LatencyMode::Balanced,
     };
-    (Node::start(Arc::new(b), NodeConfig { name: name.into(), pin: pin.into(), host }, 0).unwrap(), heard)
+    (Node::start(Arc::new(b), NodeConfig { name: name.into(), pin: pin.into(), host }, 0).unwrap(), heard, freeze)
 }
 
 fn request(port: u16, pin: &str, codec: Codec, mode: LatencyMode) -> ConnectRequest {
@@ -282,4 +301,25 @@ fn low_delay_resumes_after_a_long_outage() {
     // Longer than the old five-second limit: the same link must carry on.
     let (_, _, ok) = roam(LatencyMode::Low, Duration::from_secs(8));
     assert!(ok);
+}
+
+#[test]
+fn frozen_sound_devices_restart_by_themselves() {
+    let (h, _, h_freeze) = node_with_freeze("Host", "1", true);
+    let (c, heard, c_freeze) = node_with_freeze("Phone", "", false);
+    c.connect(request(h.port(), "1", Codec::Pcm24, LatencyMode::Balanced)).unwrap();
+    wait("connect", 5, || c.status().link == LinkState::Connected);
+    for freeze in [h_freeze, c_freeze] {
+        std::thread::sleep(Duration::from_secs(2));
+        *freeze.lock() = Some(Instant::now());
+        let from = heard.lock().len();
+        wait("sound to come back", 12, || {
+            let b = heard.lock();
+            b.len() > from + 96_000 && (pitch(&b[b.len() - 96_000..]) - 1000.0).abs() < 4.0
+        });
+    }
+    assert_eq!(h.status().sessions[0].restarts, 1);
+    assert_eq!(c.status().sessions[0].restarts, 1);
+    h.shutdown();
+    c.shutdown();
 }

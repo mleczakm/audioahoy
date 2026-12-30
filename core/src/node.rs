@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const MAGIC: &[u8; 4] = b"SFr1";
 const T_PROBE: u8 = 0;
@@ -308,6 +308,12 @@ impl Node {
         }
     }
 
+    /// After sleep, sound devices often look open but are dead.
+    fn woke_up(&self) {
+        self.sessions.lock().values().for_each(|s| s.restart_audio());
+        self.network_changed();
+    }
+
     /// Stops everything. The node cannot be used afterwards.
     pub fn shutdown(&self) {
         self.disconnect();
@@ -480,6 +486,7 @@ impl Node {
     fn tick_loop(node: Weak<Self>) {
         let mut last_slow = Instant::now();
         let (mut last_addr, mut addr) = (Instant::now(), local_ip());
+        let mut wall = SystemTime::now();
         loop {
             std::thread::sleep(Duration::from_millis(5));
             let Some(n) = node.upgrade() else { return };
@@ -487,7 +494,13 @@ impl Node {
                 return;
             }
             let now = Instant::now();
-            // Covers waking from sleep and systems that don't report changes.
+            // The clock on the wall runs on during sleep, but this loop doesn't.
+            let w = SystemTime::now();
+            if w.duration_since(wall).is_ok_and(|d| d > Duration::from_secs(4)) {
+                n.woke_up();
+            }
+            wall = w;
+            // Covers systems that don't report changes.
             if now.duration_since(last_addr) > Duration::from_secs(1) {
                 last_addr = now;
                 let a = local_ip();

@@ -22,15 +22,18 @@ impl Backend {
 
 enum Follow {
     Nothing,
-    DefaultOutput(Option<DeviceId>),
-    DefaultInput(Option<DeviceId>),
+    DefaultOutput(Option<(DeviceId, u32)>),
+    DefaultInput(Option<(DeviceId, u32)>),
 }
 
-fn default_out() -> Option<DeviceId> {
-    cpal::default_host().default_output_device().and_then(|d| d.id().ok())
+// With the sample rate, because another app changing it can silence a stream.
+fn default_out() -> Option<(DeviceId, u32)> {
+    let d = cpal::default_host().default_output_device()?;
+    Some((d.id().ok()?, d.default_output_config().ok()?.sample_rate()))
 }
-fn default_in() -> Option<DeviceId> {
-    cpal::default_host().default_input_device().and_then(|d| d.id().ok())
+fn default_in() -> Option<(DeviceId, u32)> {
+    let d = cpal::default_host().default_input_device()?;
+    Some((d.id().ok()?, d.default_input_config().ok()?.sample_rate()))
 }
 
 struct Stream {

@@ -205,7 +205,9 @@ impl AudioBackend for Backend {
                 fragment_size: frames * 8,
                 ..Default::default()
             },
-            flags: pa::stream::StreamFlags { adjust_latency: true, ..Default::default() },
+            // If this device goes away, end the stream so that it is reopened,
+            // instead of letting the server move it to some other device.
+            flags: pa::stream::StreamFlags { adjust_latency: true, no_move: true, ..Default::default() },
             ..Default::default()
         };
         let s = block_on(client.create_record_stream(params, move |data: &[u8]| {
@@ -248,7 +250,8 @@ impl AudioBackend for Backend {
                 minimum_request_length: target / 4 * 8,
                 ..Default::default()
             },
-            flags: pa::stream::StreamFlags { adjust_latency: true, ..Default::default() },
+            // A chosen device is kept to. "Default" follows the server's choice.
+            flags: pa::stream::StreamFlags { adjust_latency: true, no_move: *dst != PlaybackTarget::Default, ..Default::default() },
             ..Default::default()
         };
         let source = move |out: &mut [u8]| {
