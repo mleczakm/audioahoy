@@ -1,0 +1,510 @@
+//! One device on the network: finds others, pairs with them, runs the sessions.
+//!
+//! Everything goes through a single UDP socket. Plaintext packets are limited
+//! to discovery and the pairing handshake.
+use crate::audio::*;
+use crate::codec::StreamCfg;
+use crate::crypto::{same, Keys, Pairing, HEADER, TAG};
+use crate::jitter::LatencyMode;
+use crate::session::{LocalIo, Session, SessionStatus, Start};
+use anyhow::{Context, Result};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{mpsc, Arc, Weak};
+use std::time::{Duration, Instant};
+
+const MAGIC: &[u8; 4] = b"SFr1";
+const T_PROBE: u8 = 0;
+const T_HERE: u8 = 1;
+const T_HELLO: u8 = 2;
+const T_REPLY: u8 = 3;
+pub(crate) const T_DATA: u8 = 4;
+const T_REFUSE: u8 = 5;
+
+/// Unfinished pairings allowed per minute before the host stops answering.
+const MAX_BAD_PAIRINGS: usize = 10;
+const MAX_SESSIONS: usize = 16;
+
+/// What this device offers to others.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostConfig {
+    /// Audio others may listen to. `None` refuses.
+    pub share: Option<CaptureSource>,
+    /// Where audio sent by others plays. `None` refuses.
+    pub play: Option<PlaybackTarget>,
+    pub latency: LatencyMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NodeConfig {
+    pub name: String,
+    pub pin: String,
+    pub host: HostConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConnectRequest {
+    /// `address` or `address:port`.
+    pub addr: String,
+    pub pin: String,
+    /// Receive the other device's audio in this format...
+    pub listen: Option<StreamCfg>,
+    /// ...and play it here.
+    pub playback: PlaybackTarget,
+    /// Send this device's audio.
+    pub talk: Option<(StreamCfg, CaptureSource)>,
+    pub latency: LatencyMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Peer {
+    pub name: String,
+    pub addr: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum LinkState {
+    Idle,
+    Connecting,
+    Connected,
+    Reconnecting,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Status {
+    pub link: LinkState,
+    pub message: Option<String>,
+    pub sessions: Vec<SessionStatus>,
+    pub peers: Vec<Peer>,
+    pub port: u16,
+}
+
+pub(crate) struct Shared {
+    pub socket: UdpSocket,
+    pub backend: Arc<dyn AudioBackend>,
+    pub config: Mutex<NodeConfig>,
+    volume: AtomicU32,
+    audio_tx: Mutex<mpsc::Sender<AudioJob>>,
+}
+
+enum AudioJob {
+    Sync(Arc<Session>),
+    Stop(Arc<Session>),
+}
+
+impl Shared {
+    pub fn volume(&self) -> f32 {
+        f32::from_bits(self.volume.load(Relaxed))
+    }
+    pub fn wake_audio(&self, s: &Arc<Session>) {
+        let _ = self.audio_tx.lock().send(AudioJob::Sync(s.clone()));
+    }
+    fn stop_audio(&self, s: &Arc<Session>) {
+        let _ = self.audio_tx.lock().send(AudioJob::Stop(s.clone()));
+    }
+}
+
+/// Client side of a connection, kept across reconnects.
+struct Link {
+    req: ConnectRequest,
+    addr: SocketAddr,
+    phase: Phase,
+    next_try: Instant,
+    ever_connected: bool,
+}
+
+enum Phase {
+    Waiting,
+    Pairing { id: u32, pairing: Option<Pairing>, hello: Vec<u8>, sent: Instant, began: Instant },
+    Running(Arc<Session>),
+}
+
+/// Host side of a handshake that has not been confirmed yet.
+struct Pending {
+    keys: Keys,
+    reply: Vec<u8>,
+    began: Instant,
+}
+
+pub struct Node {
+    shared: Arc<Shared>,
+    port: u16,
+    device_id: u64,
+    sessions: Mutex<HashMap<u32, Arc<Session>>>,
+    pending: Mutex<HashMap<u32, Pending>>,
+    bad_pairings: Mutex<Vec<Instant>>,
+    link: Mutex<Option<Link>>,
+    failure: Mutex<Option<String>>,
+    peers: Mutex<HashMap<u64, (Peer, Instant)>>,
+    stopping: AtomicBool,
+}
+
+impl Node {
+    /// Binds `port`, or any free port if it is taken. Port 0 always picks one.
+    pub fn start(backend: Arc<dyn AudioBackend>, config: NodeConfig, port: u16) -> Result<Arc<Self>> {
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))
+            .or_else(|_| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)))
+            .context("opening the network port")?;
+        socket.set_broadcast(true)?;
+        socket.set_read_timeout(Some(Duration::from_millis(200)))?;
+        {
+            let s = socket2::SockRef::from(&socket);
+            let _ = s.set_recv_buffer_size(1 << 20);
+            let _ = s.set_send_buffer_size(1 << 20);
+            let _ = s.set_tos(46 << 2); // "expedited": Wi-Fi treats it as voice
+        }
+        let port = socket.local_addr()?.port();
+        let (audio_tx, audio_rx) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            socket,
+            backend,
+            config: Mutex::new(config),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            audio_tx: Mutex::new(audio_tx),
+        });
+        let node = Arc::new(Self {
+            shared,
+            port,
+            device_id: rand::random(),
+            sessions: Default::default(),
+            pending: Default::default(),
+            bad_pairings: Default::default(),
+            link: Default::default(),
+            failure: Default::default(),
+            peers: Default::default(),
+            stopping: AtomicBool::new(false),
+        });
+        let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(f);
+        let n = node.clone();
+        spawn("sf-net", Box::new(move || n.receive_loop()))?;
+        let w = Arc::downgrade(&node);
+        spawn("sf-tick", Box::new(move || Self::tick_loop(w)))?;
+        spawn("sf-audio", Box::new(move || {
+            while let Ok(j) = audio_rx.recv() {
+                match j {
+                    AudioJob::Sync(s) => s.sync_audio(),
+                    AudioJob::Stop(s) => s.stop_audio(),
+                }
+            }
+        }))?;
+        let host = node.shared.config.lock().host.clone();
+        if let Some(p) = &host.play {
+            node.shared.backend.prepare_playback(p)?;
+        }
+        Ok(node)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+    pub fn backend(&self) -> &Arc<dyn AudioBackend> {
+        &self.shared.backend
+    }
+    pub fn config(&self) -> NodeConfig {
+        self.shared.config.lock().clone()
+    }
+
+    /// Applies new settings. Connected listeners are dropped if what is shared
+    /// changed; they reconnect by themselves within a second or two.
+    pub fn set_config(&self, new: NodeConfig) -> Result<()> {
+        let old = std::mem::replace(&mut *self.shared.config.lock(), new.clone());
+        if old.host != new.host || old.pin != new.pin {
+            self.pending.lock().clear();
+            let hosted: Vec<_> = self.sessions.lock().values().filter(|s| s.is_host).cloned().collect();
+            hosted.iter().for_each(|s| s.close());
+        }
+        if let (true, Some(p)) = (old.host.play != new.host.play, &new.host.play) {
+            self.shared.backend.prepare_playback(p)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_volume(&self, v: f32) {
+        self.shared.volume.store(v.clamp(0.0, 2.0).to_bits(), Relaxed);
+    }
+
+    /// Asks every device on the local network to identify itself.
+    pub fn scan(&self) {
+        let mut p = vec![T_PROBE];
+        p.extend(MAGIC);
+        p.extend(self.device_id.to_be_bytes());
+        let _ = self.shared.socket.send_to(&p, (Ipv4Addr::BROADCAST, crate::DEFAULT_PORT));
+    }
+
+    /// Connects, replacing any existing outgoing connection.
+    pub fn connect(&self, req: ConnectRequest) -> Result<()> {
+        self.disconnect();
+        anyhow::ensure!(req.listen.is_some() || req.talk.is_some(), "Choose listen, send, or both");
+        let a = req.addr.trim();
+        let addr = if a.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) { a.to_string() } else { format!("{a}:{}", crate::DEFAULT_PORT) };
+        let addr = addr.to_socket_addrs().ok().and_then(|mut l| l.find(|a| a.is_ipv4())).context("That address could not be found")?;
+        *self.link.lock() = Some(Link { req, addr, phase: Phase::Waiting, next_try: Instant::now(), ever_connected: false });
+        Ok(())
+    }
+
+    pub fn disconnect(&self) {
+        *self.failure.lock() = None;
+        if let Some(Link { phase: Phase::Running(s), .. }) = self.link.lock().take() {
+            s.close();
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        let failure = self.failure.lock().clone();
+        let (link, message) = match &*self.link.lock() {
+            None if failure.is_some() => (LinkState::Failed, failure),
+            None => (LinkState::Idle, None),
+            Some(l) => match &l.phase {
+                Phase::Running(s) if s.live.load(Relaxed) => (LinkState::Connected, None),
+                _ if l.ever_connected => (LinkState::Reconnecting, None),
+                _ => (LinkState::Connecting, None),
+            },
+        };
+        let mut sessions: Vec<_> = self.sessions.lock().values().map(|s| s.status()).collect();
+        sessions.sort_by(|a, b| a.address.cmp(&b.address));
+        let mut peers: Vec<_> = self.peers.lock().values().map(|p| p.0.clone()).collect();
+        peers.sort_by(|a, b| (&a.name, &a.addr).cmp(&(&b.name, &b.addr)));
+        Status { link, message, sessions, peers, port: self.port }
+    }
+
+    /// Stops everything. The node cannot be used afterwards.
+    pub fn shutdown(&self) {
+        self.disconnect();
+        for (_, s) in self.sessions.lock().drain() {
+            s.close();
+            s.stop_audio();
+        }
+        self.stopping.store(true, Relaxed);
+        self.shared.backend.shutdown();
+    }
+
+    fn receive_loop(self: Arc<Self>) {
+        let mut buf = [0u8; 2048];
+        while !self.stopping.load(Relaxed) {
+            let Ok((n, from)) = self.shared.socket.recv_from(&mut buf) else { continue };
+            self.on_packet(&mut buf[..n], from);
+        }
+    }
+
+    fn on_packet(&self, p: &mut [u8], from: SocketAddr) {
+        if p.len() >= HEADER + TAG && p[0] == T_DATA {
+            let id = u32::from_be_bytes(p[1..5].try_into().unwrap());
+            let counter = u64::from_be_bytes(p[5..13].try_into().unwrap());
+            let known = self.sessions.lock().get(&id).cloned();
+            match known {
+                Some(s) => drop(s.receive(counter, p, from)),
+                None => self.promote(id, counter, p, from),
+            }
+            return;
+        }
+        let Some((&kind, rest)) = p.split_first() else { return };
+        let Some(rest) = rest.strip_prefix(MAGIC) else { return };
+        match kind {
+            T_PROBE if rest.len() == 8 && rest != self.device_id.to_be_bytes() => {
+                let c = self.shared.config.lock();
+                if c.host.share.is_none() && c.host.play.is_none() {
+                    return;
+                }
+                let mut r = vec![T_HERE];
+                r.extend(MAGIC);
+                r.extend(self.device_id.to_be_bytes());
+                r.extend(c.name.bytes().take(64));
+                let _ = self.shared.socket.send_to(&r, from);
+            }
+            T_HERE if rest.len() >= 8 => {
+                let id = u64::from_be_bytes(rest[..8].try_into().unwrap());
+                let name = String::from_utf8_lossy(&rest[8..]).chars().filter(|c| !c.is_control()).collect();
+                let mut peers = self.peers.lock();
+                if peers.len() < 64 || peers.contains_key(&id) {
+                    peers.insert(id, (Peer { name, addr: from.to_string() }, Instant::now()));
+                }
+            }
+            T_HELLO if rest.len() > 4 => self.on_hello(rest, from),
+            T_REPLY if rest.len() > 4 + 32 => self.on_reply(rest),
+            T_REFUSE if rest.len() >= 4 => {
+                let id = u32::from_be_bytes(rest[..4].try_into().unwrap());
+                let ours = matches!(&*self.link.lock(), Some(Link { phase: Phase::Pairing { id: i, .. }, .. }) if *i == id);
+                if ours {
+                    self.fail("The other device is refusing new pairings for a minute after too many wrong codes");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- Host side of pairing ----
+
+    fn on_hello(&self, rest: &[u8], from: SocketAddr) {
+        let (id, msg) = rest.split_at(4);
+        let id_n = u32::from_be_bytes(id.try_into().unwrap());
+        if self.sessions.lock().contains_key(&id_n) {
+            return;
+        }
+        let mut pending = self.pending.lock();
+        if let Some(p) = pending.get(&id_n) {
+            let _ = self.shared.socket.send_to(&p.reply, from);
+            return;
+        }
+        let mut bad = self.bad_pairings.lock();
+        bad.retain(|t| t.elapsed() < Duration::from_secs(60));
+        if bad.len() + pending.len() >= MAX_BAD_PAIRINGS || self.sessions.lock().len() >= MAX_SESSIONS {
+            let mut r = vec![T_REFUSE];
+            r.extend(MAGIC);
+            r.extend(id);
+            let _ = self.shared.socket.send_to(&r, from);
+            return;
+        }
+        let pin = self.shared.config.lock().pin.clone();
+        let (pairing, ours) = Pairing::host(&pin);
+        let Ok(keys) = pairing.finish(msg, id_n) else { return };
+        let mut reply = vec![T_REPLY];
+        reply.extend(MAGIC);
+        reply.extend(id);
+        reply.extend(keys.confirm);
+        reply.extend(ours);
+        let _ = self.shared.socket.send_to(&reply, from);
+        pending.insert(id_n, Pending { keys, reply, began: Instant::now() });
+    }
+
+    /// The first packet that decrypts proves the client knew the code.
+    fn promote(&self, id: u32, counter: u64, p: &mut [u8], from: SocketAddr) {
+        let mut pending = self.pending.lock();
+        let Some(w) = pending.get(&id) else { return };
+        let io = LocalIo { capture: None, playback: None, latency: LatencyMode::Balanced };
+        let s = Session::new(self.shared.clone(), id, true, from, &w.keys, None, io);
+        // Listed first so replies triggered inside `receive` find it.
+        self.sessions.lock().insert(id, s.clone());
+        if s.receive(counter, p, from) {
+            pending.remove(&id);
+        } else {
+            self.sessions.lock().remove(&id);
+        }
+    }
+
+    // ---- Client side of pairing ----
+
+    fn on_reply(&self, rest: &[u8]) {
+        let id = u32::from_be_bytes(rest[..4].try_into().unwrap());
+        let mut link = self.link.lock();
+        let Some(l) = link.as_mut() else { return };
+        let Phase::Pairing { id: want, pairing, .. } = &mut l.phase else { return };
+        if *want != id {
+            return;
+        }
+        let Some(p) = pairing.take() else { return };
+        let ok = p.finish(&rest[36..], id).ok().filter(|k| same(&k.confirm, &rest[4..36]));
+        let Some(keys) = ok else {
+            drop(link);
+            self.fail("Wrong pairing code");
+            return;
+        };
+        let start = Start {
+            name: self.shared.config.lock().name.clone(),
+            down: l.req.listen,
+            up: l.req.talk.as_ref().map(|t| t.0),
+            low_latency: l.req.latency.is_low(),
+        };
+        let io = LocalIo {
+            capture: l.req.talk.as_ref().map(|t| t.1.clone()),
+            playback: l.req.listen.map(|_| l.req.playback.clone()),
+            latency: l.req.latency,
+        };
+        let s = Session::new(self.shared.clone(), id, false, l.addr, &keys, Some(start), io);
+        l.phase = Phase::Running(s.clone());
+        self.sessions.lock().insert(id, s.clone());
+        s.tick(Instant::now());
+    }
+
+    fn fail(&self, why: &str) {
+        *self.link.lock() = None;
+        *self.failure.lock() = Some(why.into());
+    }
+
+    fn tick_loop(node: Weak<Self>) {
+        let mut last_slow = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(5));
+            let Some(n) = node.upgrade() else { return };
+            if n.stopping.load(Relaxed) {
+                return;
+            }
+            let now = Instant::now();
+            n.tick_link(now);
+            let all: Vec<_> = n.sessions.lock().values().cloned().collect();
+            for s in &all {
+                s.tick(now);
+                if s.closed.load(Relaxed) {
+                    n.sessions.lock().remove(&s.id);
+                    n.shared.stop_audio(s);
+                }
+            }
+            if now.duration_since(last_slow) > Duration::from_secs(1) {
+                last_slow = now;
+                all.iter().for_each(|s| n.shared.wake_audio(s));
+                n.peers.lock().retain(|_, p| p.1.elapsed() < Duration::from_secs(12));
+                // Lock order matches `on_hello`.
+                let mut pending = n.pending.lock();
+                let mut bad = n.bad_pairings.lock();
+                pending.retain(|_, p| {
+                    let keep = p.began.elapsed() < Duration::from_secs(5);
+                    if !keep {
+                        bad.push(p.began);
+                    }
+                    keep
+                });
+            }
+        }
+    }
+
+    fn tick_link(&self, now: Instant) {
+        let mut link = self.link.lock();
+        let Some(l) = link.as_mut() else { return };
+        let mut fatal = None;
+        match &mut l.phase {
+            Phase::Waiting if now >= l.next_try => {
+                let id: u32 = rand::random();
+                let (pairing, msg) = Pairing::client(&l.req.pin);
+                let mut hello = vec![T_HELLO];
+                hello.extend(MAGIC);
+                hello.extend(id.to_be_bytes());
+                hello.extend(msg);
+                let _ = self.shared.socket.send_to(&hello, l.addr);
+                l.phase = Phase::Pairing { id, pairing: Some(pairing), hello, sent: now, began: now };
+            }
+            Phase::Waiting => {}
+            Phase::Pairing { hello, sent, began, .. } => {
+                if now.duration_since(*began) > Duration::from_secs(4) {
+                    if l.ever_connected {
+                        l.phase = Phase::Waiting;
+                        l.next_try = now + Duration::from_secs(1);
+                    } else {
+                        fatal = Some("No answer. Check that SoundFerry is open there, sharing is on, and both devices are on the same network".to_string());
+                    }
+                } else if now.duration_since(*sent) > Duration::from_millis(300) {
+                    *sent = now;
+                    let _ = self.shared.socket.send_to(hello, l.addr);
+                }
+            }
+            Phase::Running(s) => {
+                let live = s.live.load(Relaxed);
+                l.ever_connected |= live;
+                if s.closed.load(Relaxed) {
+                    if live {
+                        l.phase = Phase::Waiting;
+                        l.next_try = now + Duration::from_millis(500);
+                    } else {
+                        fatal = Some(s.error.lock().clone().unwrap_or_else(|| "The other device closed the connection".into()));
+                    }
+                }
+            }
+        }
+        if let Some(e) = fatal {
+            drop(link);
+            self.fail(&e);
+        }
+    }
+}

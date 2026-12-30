@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SoundFerry
+Comment=Send sound between your devices over the local network
+Exec=soundferry
+Icon=soundferry
+Categories=AudioVideo;Audio;Network;
+StartupWMClass=soundferry

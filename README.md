@@ -1,0 +1,70 @@
+# SoundFerry
+
+Sends sound between computers and phones on your local network, encrypted, with no account and no server.
+
+| | Sends system sound | Sends microphone | Plays received sound | Acts as a microphone for other apps |
+|---|---|---|---|---|
+| Linux (PipeWire or PulseAudio) | Yes, optionally muting the computer | Yes | Yes | Yes, built in |
+| macOS 14.6+ | Yes, no driver needed | Yes | Yes | With [BlackHole](https://existential.audio/blackhole/) |
+| Android 9+ | Android 10+, if the other app allows it | Yes | Yes | No |
+
+## Use it
+
+1. Open SoundFerry on both devices. On the one that has the sound, turn on **Others can listen to**. Computers have it on already.
+2. On the other, pick the device from the list, type its six-digit code and press **Connect**.
+
+**Phone as a microphone:** on the computer, turn on **Others can send sound here** and pick the virtual microphone (Linux) or BlackHole (Mac). On the phone, turn on **Send it this phone's sound**, turn off listening, and connect. Then choose "SoundFerry-Microphone" or BlackHole in your call app.
+
+**Over USB:** turn on USB tethering on the phone and type the computer's address by hand. This gives the lowest and steadiest delay.
+
+If devices don't find each other, type the address. Guest Wi-Fi networks often block devices from talking to each other. The firewall must allow UDP port 48800.
+
+## Sound quality
+
+- Lossless PCM at 16-bit/44.1 kHz, 24-bit/48 kHz or 24-bit/96 kHz, or Opus from 96 to 320 kbps.
+- Lost packets are requested again, and usually arrive before they are needed. Any that don't are concealed.
+- The buffer adapts to the network. **Low** starts near 12 ms, **Balanced** near 30 ms and **Stable** near 130 ms, plus the delay of the sound hardware itself. Bluetooth headphones add their own 100-250 ms.
+- The two sound cards never run at exactly the same speed. SoundFerry corrects for this by resampling very slightly, so what arrives is lossless but the final output is not bit-for-bit identical.
+
+## Security
+
+The code is checked with SPAKE2, so it can't be worked out from recorded traffic, and a device stops answering after ten failed attempts in a minute. Audio and control messages are encrypted with ChaCha20-Poly1305. Device names and addresses are visible on the local network. The code has not had an outside security review, so don't expose the port to the internet.
+
+## Install
+
+- **Linux:** unpack the archive and run `./install.sh`.
+- **Mac:** open the `.dmg` and drag the app to Applications. It isn't notarized by Apple, so the first time you must allow it under System Settings > Privacy & Security.
+- **Android:** open the `.apk` and allow installing from that source.
+
+## Command line
+
+```
+soundferry host --share system --play mic
+soundferry connect 192.168.1.20 --pin 123456 --latency low
+soundferry --help
+```
+
+## Build
+
+| | Command | Needs |
+|---|---|---|
+| Linux | `packaging/linux/build.sh` | Rust 1.95+ |
+| Mac | `packaging/macos/build.sh` | Rust, Xcode command line tools |
+| Android | `cd android && ./gradlew assembleRelease` | Rust with Android targets, `cargo install cargo-ndk`, JDK 17, SDK 35, NDK 27.2 |
+| Tests | `cargo test --release -p soundferry-core` | Rust |
+
+Every push to `main` runs `.github/workflows/release.yml`, which tests, builds all platforms and publishes a GitHub release.
+
+For Android updates to install over each other, every build needs the same key. Create one with `keytool -genkeypair -keystore release.jks -alias soundferry -keyalg RSA -keysize 4096 -validity 10000`, then add these repository secrets: `ANDROID_KEYSTORE_BASE64` (`base64 -w0 release.jks`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Keep a copy of the key somewhere safe.
+
+## Known limits
+
+- **Mac:** if the current output device also has a microphone, as many USB headsets do, its system sound can't be captured directly. SoundFerry says so instead of sending the microphone. Use BlackHole or another output.
+- **Android:** apps can forbid recording, and most paid music and video apps do. Phone calls can't be captured.
+- Stereo only.
+
+## Layout
+
+- `core/`: network protocol, encryption, codecs, jitter buffer, resampler
+- `desktop/`: window, command line, Linux and Mac audio
+- `android/`: Kotlin app and `native/`, its Rust audio layer

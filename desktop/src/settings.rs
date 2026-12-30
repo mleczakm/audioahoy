@@ -1,0 +1,114 @@
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use soundferry_core::*;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub name: String,
+    pub pin: String,
+    pub share_on: bool,
+    pub share: CaptureSource,
+    pub accept_on: bool,
+    pub play: PlaybackTarget,
+    pub addr: String,
+    pub addr_pin: String,
+    pub listen: bool,
+    pub output: PlaybackTarget,
+    pub talk: bool,
+    pub talk_source: CaptureSource,
+    pub quality: usize,
+    pub latency: LatencyMode,
+    pub volume: f32,
+}
+
+pub fn new_pin() -> String {
+    format!("{:06}", rand::rngs::OsRng.gen_range(0..1_000_000))
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let name = std::process::Command::new("hostname").output().ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(".local").to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "My computer".into());
+        Self {
+            name,
+            pin: new_pin(),
+            share_on: true,
+            share: CaptureSource::System,
+            accept_on: false,
+            play: if cfg!(target_os = "linux") { PlaybackTarget::VirtualMic } else { PlaybackTarget::Default },
+            addr: String::new(),
+            addr_pin: String::new(),
+            listen: true,
+            output: PlaybackTarget::Default,
+            talk: false,
+            talk_source: CaptureSource::Microphone,
+            quality: DEFAULT_PRESET,
+            latency: LatencyMode::Balanced,
+            volume: 1.0,
+        }
+    }
+}
+
+impl Settings {
+    fn path() -> Option<PathBuf> {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let base = if cfg!(target_os = "macos") {
+            home.join("Library/Application Support")
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME").map_or(home.join(".config"), PathBuf::from)
+        };
+        Some(base.join("soundferry/settings.json"))
+    }
+
+    pub fn load() -> Self {
+        let s: Self = Self::path()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        s.save(); // keeps a freshly made pairing code
+        s
+    }
+
+    pub fn save(&self) {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let Some(p) = Self::path() else { return };
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        // The file holds pairing codes, so keep it private to this user.
+        let tmp = p.with_extension("tmp");
+        let r = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)
+            .and_then(|mut f| f.write_all(&serde_json::to_vec_pretty(self).unwrap()))
+            .and_then(|_| std::fs::rename(&tmp, &p));
+        if let Err(e) = r {
+            eprintln!("could not save settings: {e}");
+        }
+    }
+
+    pub fn node_config(&self) -> NodeConfig {
+        NodeConfig {
+            name: self.name.clone(),
+            pin: self.pin.clone(),
+            host: HostConfig {
+                share: self.share_on.then(|| self.share.clone()),
+                play: self.accept_on.then(|| self.play.clone()),
+                latency: self.latency,
+            },
+        }
+    }
+
+    pub fn request(&self) -> ConnectRequest {
+        let cfg = preset(self.quality, self.latency.is_low());
+        ConnectRequest {
+            addr: self.addr.clone(),
+            pin: self.addr_pin.clone(),
+            listen: self.listen.then_some(cfg),
+            playback: self.output.clone(),
+            talk: self.talk.then(|| (cfg, self.talk_source.clone())),
+            latency: self.latency,
+        }
+    }
+}
