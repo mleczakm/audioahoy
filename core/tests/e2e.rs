@@ -234,9 +234,13 @@ fn reconnects_after_an_outage() {
     wait("drop", 8, || c.status().link == LinkState::Reconnecting);
     cut.store(false, Relaxed);
     wait("reconnect", 10, || c.status().link == LinkState::Connected);
-    std::thread::sleep(Duration::from_millis(2500));
-    let b = heard.lock().clone();
-    assert!((pitch(&b[b.len() - 96_000..]) - 1000.0).abs() < 4.0);
+    // Shared build machines stall now and then, so look for one clean second
+    // instead of expecting it at a fixed moment.
+    let from = heard.lock().len();
+    wait("clean sound", 10, || {
+        let b = heard.lock();
+        b.len() > from + 96_000 && (pitch(&b[b.len() - 96_000..]) - 1000.0).abs() < 4.0
+    });
     h.shutdown();
     c.shutdown();
 }
