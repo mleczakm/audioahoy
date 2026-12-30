@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Weak};
 use std::time::{Duration, Instant};
@@ -87,6 +87,8 @@ pub(crate) struct Shared {
     pub socket: UdpSocket,
     pub backend: Arc<dyn AudioBackend>,
     pub config: Mutex<NodeConfig>,
+    /// Tells devices apart on the network. New each time the app starts.
+    pub device_id: u64,
     volume: AtomicU32,
     audio_tx: Mutex<mpsc::Sender<AudioJob>>,
 }
@@ -115,6 +117,9 @@ struct Link {
     phase: Phase,
     next_try: Instant,
     ever_connected: bool,
+    /// Who we were connected to, for finding it at a new address.
+    device: Option<(u64, String)>,
+    failures: u32,
 }
 
 enum Phase {
@@ -133,7 +138,6 @@ struct Pending {
 pub struct Node {
     shared: Arc<Shared>,
     port: u16,
-    device_id: u64,
     sessions: Mutex<HashMap<u32, Arc<Session>>>,
     pending: Mutex<HashMap<u32, Pending>>,
     bad_pairings: Mutex<Vec<Instant>>,
@@ -141,6 +145,22 @@ pub struct Node {
     failure: Mutex<Option<String>>,
     peers: Mutex<HashMap<u64, (Peer, Instant)>>,
     stopping: AtomicBool,
+}
+
+impl Link {
+    /// Tries often at first, then every 15 seconds for as long as it takes.
+    fn retry(&mut self, now: Instant) {
+        self.failures += 1;
+        self.phase = Phase::Waiting;
+        self.next_try = now + Duration::from_secs((self.failures as u64).min(15));
+    }
+}
+
+/// This device's address on its main network. Sends nothing.
+pub fn local_ip() -> Option<IpAddr> {
+    let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    s.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    s.local_addr().ok().map(|a| a.ip()).filter(|a| !a.is_unspecified())
 }
 
 impl Node {
@@ -163,13 +183,13 @@ impl Node {
             socket,
             backend,
             config: Mutex::new(config),
+            device_id: rand::random(),
             volume: AtomicU32::new(1.0f32.to_bits()),
             audio_tx: Mutex::new(audio_tx),
         });
         let node = Arc::new(Self {
             shared,
             port,
-            device_id: rand::random(),
             sessions: Default::default(),
             pending: Default::default(),
             bad_pairings: Default::default(),
@@ -201,6 +221,11 @@ impl Node {
     pub fn port(&self) -> u16 {
         self.port
     }
+    /// The network socket, for platforms that must tie it to one network.
+    #[cfg(unix)]
+    pub fn socket_fd(&self) -> i32 {
+        std::os::fd::AsRawFd::as_raw_fd(&self.shared.socket)
+    }
     pub fn backend(&self) -> &Arc<dyn AudioBackend> {
         &self.shared.backend
     }
@@ -231,7 +256,7 @@ impl Node {
     pub fn scan(&self) {
         let mut p = vec![T_PROBE];
         p.extend(MAGIC);
-        p.extend(self.device_id.to_be_bytes());
+        p.extend(self.shared.device_id.to_be_bytes());
         let _ = self.shared.socket.send_to(&p, (Ipv4Addr::BROADCAST, crate::DEFAULT_PORT));
     }
 
@@ -242,7 +267,7 @@ impl Node {
         let a = req.addr.trim();
         let addr = if a.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) { a.to_string() } else { format!("{a}:{}", crate::DEFAULT_PORT) };
         let addr = addr.to_socket_addrs().ok().and_then(|mut l| l.find(|a| a.is_ipv4())).context("That address could not be found")?;
-        *self.link.lock() = Some(Link { req, addr, phase: Phase::Waiting, next_try: Instant::now(), ever_connected: false });
+        *self.link.lock() = Some(Link { req, addr, phase: Phase::Waiting, next_try: Instant::now(), ever_connected: false, device: None, failures: 0 });
         Ok(())
     }
 
@@ -259,7 +284,7 @@ impl Node {
             None if failure.is_some() => (LinkState::Failed, failure),
             None => (LinkState::Idle, None),
             Some(l) => match &l.phase {
-                Phase::Running(s) if s.live.load(Relaxed) => (LinkState::Connected, None),
+                Phase::Running(s) if s.live.load(Relaxed) && !s.is_quiet() => (LinkState::Connected, None),
                 _ if l.ever_connected => (LinkState::Reconnecting, None),
                 _ => (LinkState::Connecting, None),
             },
@@ -269,6 +294,18 @@ impl Node {
         let mut peers: Vec<_> = self.peers.lock().values().map(|p| p.0.clone()).collect();
         peers.sort_by(|a, b| (&a.name, &a.addr).cmp(&(&b.name, &b.addr)));
         Status { link, message, sessions, peers, port: self.port }
+    }
+
+    /// Call when the device joins a network or its address changes, to look for
+    /// lost peers now instead of at the next scheduled try.
+    pub fn network_changed(&self) {
+        let all: Vec<_> = self.sessions.lock().values().cloned().collect();
+        all.iter().for_each(|s| s.search());
+        self.scan();
+        if let Some(l) = self.link.lock().as_mut() {
+            l.next_try = Instant::now();
+            l.failures = 0;
+        }
     }
 
     /// Stops everything. The node cannot be used afterwards.
@@ -304,14 +341,14 @@ impl Node {
         let Some((&kind, rest)) = p.split_first() else { return };
         let Some(rest) = rest.strip_prefix(MAGIC) else { return };
         match kind {
-            T_PROBE if rest.len() == 8 && rest != self.device_id.to_be_bytes() => {
+            T_PROBE if rest.len() == 8 && rest != self.shared.device_id.to_be_bytes() => {
                 let c = self.shared.config.lock();
                 if c.host.share.is_none() && c.host.play.is_none() {
                     return;
                 }
                 let mut r = vec![T_HERE];
                 r.extend(MAGIC);
-                r.extend(self.device_id.to_be_bytes());
+                r.extend(self.shared.device_id.to_be_bytes());
                 r.extend(c.name.bytes().take(64));
                 let _ = self.shared.socket.send_to(&r, from);
             }
@@ -398,6 +435,12 @@ impl Node {
         let Some(p) = pairing.take() else { return };
         let ok = p.finish(&rest[36..], id).ok().filter(|k| same(&k.confirm, &rest[4..36]));
         let Some(keys) = ok else {
+            if l.ever_connected && l.failures > 0 {
+                // Another device may have taken over the old address, so keep
+                // looking for the right one.
+                l.retry(Instant::now());
+                return;
+            }
             drop(link);
             self.fail("Wrong pairing code");
             return;
@@ -419,6 +462,16 @@ impl Node {
         s.tick(Instant::now());
     }
 
+    /// Looks a device up in the latest scan: by identity, or by name if the app
+    /// was restarted there. A wrong match only fails to pair.
+    fn locate(&self, device: &Option<(u64, String)>) -> Option<SocketAddr> {
+        let (id, name) = device.as_ref()?;
+        let peers = self.peers.lock();
+        let mut named = peers.values().filter(|p| p.0.name == *name);
+        let p = peers.get(id).or_else(|| named.next().filter(|_| named.next().is_none()))?;
+        p.0.addr.parse().ok()
+    }
+
     fn fail(&self, why: &str) {
         *self.link.lock() = None;
         *self.failure.lock() = Some(why.into());
@@ -426,6 +479,7 @@ impl Node {
 
     fn tick_loop(node: Weak<Self>) {
         let mut last_slow = Instant::now();
+        let (mut last_addr, mut addr) = (Instant::now(), local_ip());
         loop {
             std::thread::sleep(Duration::from_millis(5));
             let Some(n) = node.upgrade() else { return };
@@ -433,6 +487,15 @@ impl Node {
                 return;
             }
             let now = Instant::now();
+            // Covers waking from sleep and systems that don't report changes.
+            if now.duration_since(last_addr) > Duration::from_secs(1) {
+                last_addr = now;
+                let a = local_ip();
+                if a.is_some() && a != addr {
+                    n.network_changed();
+                }
+                addr = a; // `None` while offline, so rejoining counts too
+            }
             n.tick_link(now);
             let all: Vec<_> = n.sessions.lock().values().cloned().collect();
             for s in &all {
@@ -466,6 +529,7 @@ impl Node {
         let mut fatal = None;
         match &mut l.phase {
             Phase::Waiting if now >= l.next_try => {
+                l.addr = self.locate(&l.device).unwrap_or(l.addr);
                 let id: u32 = rand::random();
                 let (pairing, msg) = Pairing::client(&l.req.pin);
                 let mut hello = vec![T_HELLO];
@@ -479,8 +543,8 @@ impl Node {
             Phase::Pairing { hello, sent, began, .. } => {
                 if now.duration_since(*began) > Duration::from_secs(4) {
                     if l.ever_connected {
-                        l.phase = Phase::Waiting;
-                        l.next_try = now + Duration::from_secs(1);
+                        l.retry(now);
+                        self.scan();
                     } else {
                         fatal = Some("No answer. Check that SoundFerry is open there, sharing is on, and both devices are on the same network".to_string());
                     }
@@ -491,11 +555,17 @@ impl Node {
             }
             Phase::Running(s) => {
                 let live = s.live.load(Relaxed);
-                l.ever_connected |= live;
+                if live {
+                    l.ever_connected = true;
+                    l.failures = 0;
+                    l.addr = *s.peer.lock();
+                    l.device = Some((*s.peer_device.lock(), s.peer_name.lock().clone()));
+                }
                 if s.closed.load(Relaxed) {
                     if live {
                         l.phase = Phase::Waiting;
                         l.next_try = now + Duration::from_millis(500);
+                        self.scan();
                     } else {
                         fatal = Some(s.error.lock().clone().unwrap_or_else(|| "The other device closed the connection".into()));
                     }

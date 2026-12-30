@@ -15,6 +15,9 @@ pub enum LatencyMode {
     Balanced,
     /// Lossless listening on weak Wi-Fi.
     Stable,
+    /// Rides out the gap when a phone moves between mesh points or changes
+    /// address, at the price of a three-second delay.
+    Roaming,
 }
 
 impl LatencyMode {
@@ -24,6 +27,7 @@ impl LatencyMode {
             LatencyMode::Low => (0.004, 0.060),
             LatencyMode::Balanced => (0.020, 0.200),
             LatencyMode::Stable => (0.120, 0.600),
+            LatencyMode::Roaming => (3.0, 3.0),
         }
     }
     pub fn is_low(self) -> bool {
@@ -103,6 +107,11 @@ impl Player {
     }
 
     pub fn insert(&mut self, seq: u64, payload: &[u8], now: Instant) {
+        // Leftovers from an outage longer than the buffer say nothing about
+        // ordinary jitter, so keep them out of the estimate.
+        if self.next.is_some_and(|n| n.saturating_sub(seq) as f64 * self.frame_secs() > self.mode.bounds().1) {
+            return;
+        }
         let t = now.duration_since(self.epoch).as_secs_f64();
         self.note_arrival(seq, t);
         self.stats.packets += 1;
@@ -202,9 +211,9 @@ impl Player {
             if avail >= target {
                 self.playing = true;
                 self.fade = 0.0;
-                self.level = avail;
                 self.trim = 0.0;
                 self.skip_to(target);
+                self.level = self.available();
             } else {
                 out.fill(0.0);
                 self.level = avail;

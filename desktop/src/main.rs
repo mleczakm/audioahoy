@@ -29,7 +29,7 @@ const HELP: &str = "SoundFerry: send sound between your devices over the local n
   soundferry devices            list audio devices and quality levels
 
   Options for host and connect:
-      --latency low|balanced|stable           (default: balanced)
+      --latency low|balanced|stable|roaming   (default: balanced)
       --pin CODE   --name NAME   --port N   --stats
 
 In --play and --output, 'mic' is a virtual microphone other apps can use (Linux).";
@@ -117,7 +117,8 @@ fn main() -> Result<()> {
                 "low" => LatencyMode::Low,
                 "balanced" => LatencyMode::Balanced,
                 "stable" => LatencyMode::Stable,
-                _ => bail!("--latency is low, balanced or stable"),
+                "roaming" => LatencyMode::Roaming,
+                _ => bail!("--latency is low, balanced, stable or roaming"),
             },
             "--pin" => { s.pin = v.clone(); s.addr_pin = v }
             "--name" => s.name = v,

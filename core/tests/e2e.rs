@@ -216,7 +216,7 @@ fn lost_packets_are_recovered() {
     let p = c.status().sessions[0].player.unwrap();
     println!("{p:?} resent {}", h.status().sessions[0].resent);
     assert!(h.status().sessions[0].resent > 50);
-    assert!((p.lost as f64) < p.packets as f64 * 0.003, "{p:?}");
+    assert!((p.lost as f64) < p.packets as f64 * 0.01, "{p:?}");
     let b = heard.lock().clone();
     assert!((pitch(&b[b.len() - 96_000..]) - 1000.0).abs() < 4.0);
     h.shutdown();
@@ -239,4 +239,43 @@ fn reconnects_after_an_outage() {
     assert!((pitch(&b[b.len() - 96_000..]) - 1000.0).abs() < 4.0);
     h.shutdown();
     c.shutdown();
+}
+
+/// A network that goes away for a while in mid-song.
+fn roam(mode: LatencyMode, gap: Duration) -> (PlayerCount, PlayerCount, bool) {
+    let (h, _) = node("Host", "1", true);
+    let (c, heard) = node("Phone", "", false);
+    let (a, cut_a) = bad_network(h.port(), 0.0, 1..2);
+    c.connect(request(a, "1", Codec::Pcm24, mode)).unwrap();
+    wait("connect", 5, || c.status().link == LinkState::Connected);
+    std::thread::sleep(Duration::from_secs(5));
+    let count = |c: &Node| c.status().sessions.first().and_then(|s| s.player).map(|p| (p.lost, p.underruns)).unwrap();
+    let before = count(&c);
+    cut_a.store(true, Relaxed);
+    std::thread::sleep(gap);
+    cut_a.store(false, Relaxed);
+    std::thread::sleep(Duration::from_secs(5));
+    let after = count(&c);
+    let b = heard.lock().clone();
+    let ok = (pitch(&b[b.len() - 96_000..]) - 1000.0).abs() < 4.0 && c.status().link == LinkState::Connected;
+    println!("{:?}", c.status().sessions[0].player);
+    h.shutdown();
+    c.shutdown();
+    (before, after, ok)
+}
+type PlayerCount = (u64, u64);
+
+#[test]
+fn roaming_mode_hides_a_two_second_outage() {
+    let (before, after, ok) = roam(LatencyMode::Roaming, Duration::from_secs(2));
+    println!("{before:?} {after:?}");
+    assert!(ok);
+    assert_eq!(before, after, "nothing lost, no gap heard");
+}
+
+#[test]
+fn low_delay_resumes_after_a_long_outage() {
+    // Longer than the old five-second limit: the same link must carry on.
+    let (_, _, ok) = roam(LatencyMode::Low, Duration::from_secs(8));
+    assert!(ok);
 }

@@ -124,6 +124,19 @@ pub extern "system" fn Java_app_soundferry_Native_scan(_: JNIEnv, _: JClass) {
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_soundferry_Native_networkChanged(_: JNIEnv, _: JClass) {
+    if let Some(n) = NODE.lock().clone() {
+        n.network_changed();
+    }
+}
+
+/// -1 before the core has started. The core keeps ownership.
+#[no_mangle]
+pub extern "system" fn Java_app_soundferry_Native_socketFd(_: JNIEnv, _: JClass) -> jint {
+    NODE.lock().as_ref().map_or(-1, |n| n.socket_fd())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_soundferry_Native_status(mut env: JNIEnv, _: JClass) -> jstring {
     let s = NODE.lock().clone().and_then(|n| serde_json::to_string(&n.status()).ok());
     string(&mut env, s.as_deref().unwrap_or("{}"))

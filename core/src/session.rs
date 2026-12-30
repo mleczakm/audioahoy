@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,6 +36,8 @@ pub(crate) struct Start {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Ack {
     name: String,
+    #[serde(default)]
+    device: u64,
     error: Option<String>,
 }
 
@@ -54,13 +56,20 @@ struct Missing {
 
 /// Recently sent audio, kept so lost packets can be sent again.
 struct SentRing(Vec<(u64, Vec<u8>)>);
-const RING: usize = 1024;
+/// More than the longest buffer, even at the highest packet rate, so that a
+/// whole outage can be filled in afterwards.
+const RING: usize = 4096;
+/// Without word from the peer for this long, start looking for it.
+const QUIET: Duration = Duration::from_millis(1200);
+/// How long the encrypted link outlives a silent network.
+const GIVE_UP: Duration = Duration::from_secs(60);
 
 pub(crate) struct Session {
     pub id: u32,
     pub is_host: bool,
     pub peer: Mutex<SocketAddr>,
     pub peer_name: Mutex<String>,
+    pub peer_device: Mutex<u64>,
     pub closed: AtomicBool,
     pub error: Mutex<Option<String>>,
     /// Client: the host accepted. Host: the client asked to start.
@@ -72,6 +81,7 @@ pub(crate) struct Session {
     start: Mutex<Option<Start>>,
     start_sent: Mutex<Option<Instant>>,
     io: Mutex<LocalIo>,
+    last_search: Mutex<Instant>,
     sent: Mutex<SentRing>,
     tx_seq: AtomicU64,
     tx_peak: AtomicU32,
@@ -111,6 +121,7 @@ impl Session {
             is_host,
             peer: Mutex::new(peer),
             peer_name: Mutex::new(String::new()),
+            peer_device: Mutex::new(0),
             closed: AtomicBool::new(false),
             error: Mutex::new(None),
             live: AtomicBool::new(false),
@@ -121,6 +132,7 @@ impl Session {
             start: Mutex::new(start),
             start_sent: Mutex::new(None),
             io: Mutex::new(io),
+            last_search: Mutex::new(now),
             sent: Mutex::new(SentRing(vec![(u64::MAX, vec![]); RING])),
             tx_seq: AtomicU64::new(0),
             tx_peak: AtomicU32::new(0),
@@ -166,8 +178,37 @@ impl Session {
         body.extend(seq.to_be_bytes());
         body.extend_from_slice(payload);
         let pkt = self.seal(M_AUDIO, &body);
-        let _ = self.shared.socket.send_to(&pkt, *self.peer.lock());
+        // Keep recording into the ring during an outage, but don't flood a
+        // network where nobody is listening.
+        if self.quiet_for() < Duration::from_secs(4) {
+            let _ = self.shared.socket.send_to(&pkt, *self.peer.lock());
+        }
         self.sent.lock().0[seq as usize % RING] = (seq, pkt);
+    }
+
+    fn quiet_for(&self) -> Duration {
+        self.last_rx.lock().elapsed()
+    }
+
+    pub fn is_quiet(&self) -> bool {
+        self.quiet_for() > QUIET
+    }
+
+    /// Finds the peer again after either side, or both, changed address. A ping
+    /// goes to the last known address and to the whole local network. Only the
+    /// real peer can decrypt it, and its answer tells us where it is now.
+    pub fn search(&self) {
+        *self.last_search.lock() = Instant::now();
+        let ping = self.seal(M_PING, &(self.epoch.elapsed().as_micros() as u64).to_be_bytes());
+        let peer = *self.peer.lock();
+        let _ = self.shared.socket.send_to(&ping, peer);
+        let mut ports = vec![peer.port()];
+        if peer.port() != crate::DEFAULT_PORT {
+            ports.push(crate::DEFAULT_PORT);
+        }
+        for p in ports {
+            let _ = self.shared.socket.send_to(&ping, (Ipv4Addr::BROADCAST, p));
+        }
     }
 
     /// Handles one packet. Returns false if it was not genuine.
@@ -227,6 +268,14 @@ impl Session {
         let (high, gaps) = &mut *m;
         gaps.remove(&seq);
         if seq > *high {
+            if *high > 0 && seq - *high >= 200 && seq - *high < RING as u64 {
+                // Back after an outage. `tick` asks for these a few at a time so
+                // that the catch-up doesn't choke the network.
+                let due = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+                for s in (*high + 1..seq).filter(|s| *s >= playhead) {
+                    gaps.insert(s, Missing { asked: due, tries: 0 });
+                }
+            }
             // Ask for anything skipped straight away; there may only be a few
             // milliseconds before it is needed.
             if *high > 0 && seq - *high < 200 {
@@ -255,7 +304,7 @@ impl Session {
         if error.is_none() {
             self.live.store(true, Relaxed);
         }
-        let ack = Ack { name: self.shared.config.lock().name.clone(), error };
+        let ack = Ack { name: self.shared.config.lock().name.clone(), device: self.shared.device_id, error };
         self.send(M_ACK, &serde_json::to_vec(&ack).unwrap());
     }
 
@@ -283,6 +332,7 @@ impl Session {
         }
         let Ok(a) = serde_json::from_slice::<Ack>(body) else { return };
         *self.peer_name.lock() = a.name.chars().take(64).collect();
+        *self.peer_device.lock() = a.device;
         if let Some(e) = a.error {
             *self.error.lock() = Some(e);
             self.closed.store(true, Relaxed);
@@ -356,7 +406,9 @@ impl Session {
 
     /// Called every few milliseconds.
     pub fn tick(self: &Arc<Self>, now: Instant) {
-        if now.duration_since(*self.last_rx.lock()) > Duration::from_secs(5) {
+        let quiet = now.saturating_duration_since(*self.last_rx.lock());
+        // Before the first answer there is nothing worth holding on to.
+        if quiet > if self.live.load(Relaxed) { GIVE_UP } else { Duration::from_secs(5) } {
             *self.error.lock() = Some("Connection lost".into());
             self.closed.store(true, Relaxed);
             return;
@@ -376,20 +428,23 @@ impl Session {
                 self.send(M_PING, &(self.epoch.elapsed().as_micros() as u64).to_be_bytes());
             }
         }
+        if quiet > QUIET && now.saturating_duration_since(*self.last_search.lock()) > Duration::from_millis(300) {
+            self.search();
+        }
         // Repeat requests for packets that still have not turned up.
         let playhead = self.player.lock().as_ref().and_then(|p| p.lock().next_seq()).unwrap_or(0);
         let wait = Duration::from_micros((self.rtt_us.load(Relaxed) as u64 * 5 / 4).clamp(6_000, 80_000));
         let mut ask = vec![];
         {
             let mut m = self.missing.lock();
-            m.1.retain(|s, g| *s >= playhead && g.tries < 6);
-            for (s, g) in m.1.iter_mut().filter(|(_, g)| now.duration_since(g.asked) > wait).take(64) {
+            m.1.retain(|s, g| *s >= playhead && g.tries < 8);
+            for (s, g) in m.1.iter_mut().filter(|(_, g)| now.saturating_duration_since(g.asked) > wait).take(16) {
                 g.asked = now;
                 g.tries += 1;
                 ask.extend(s.to_be_bytes());
             }
         }
-        if !ask.is_empty() {
+        if !ask.is_empty() && quiet < QUIET {
             self.send(M_NACK, &ask);
         }
     }

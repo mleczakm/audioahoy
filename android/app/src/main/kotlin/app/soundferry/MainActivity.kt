@@ -438,6 +438,7 @@ class MainActivity : Activity() {
 
     private companion object {
         val SOURCES = listOf("mic" to "Microphone", "system" to "Sound from other apps")
-        val DELAYS = listOf("Low" to "Low: video, games, calls", "Balanced" to "Balanced: everyday listening", "Stable" to "Stable: music on weak Wi-Fi")
+        val DELAYS = listOf("Low" to "Low: video, games, calls", "Balanced" to "Balanced: everyday listening", "Stable" to "Stable: music on weak Wi-Fi",
+            "Roaming" to "Roaming: moving around, 3 s behind")
     }
 }

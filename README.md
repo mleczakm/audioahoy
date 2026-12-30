@@ -20,6 +20,14 @@ Sends sound between computers and phones on your local network, encrypted, with 
 
 If devices don't find each other, type the address. Guest Wi-Fi networks often block devices from talking to each other. The firewall must allow UDP port 48800.
 
+## Moving around and losing Wi-Fi
+
+A connection belongs to the two devices, not to their addresses. When either address changes, or both do, they find each other again on the local network and carry on.
+
+- **Moving between mesh points:** choose the **Roaming** delay to hear no gap. It keeps three seconds of sound in reserve and fills in what was missed. With the other settings, sound pauses until the phone is back online.
+- **Leaving and coming back:** after more than a minute away, SoundFerry reconnects by itself when the device rejoins, even at a new address. Keep the app running.
+- Both devices must be on the same local network. Some mesh systems put guests or 2.4 GHz devices on a separate one.
+
 ## Sound quality
 
 - Lossless PCM at 16-bit/44.1 kHz, 24-bit/48 kHz or 24-bit/96 kHz, or Opus from 96 to 320 kbps.

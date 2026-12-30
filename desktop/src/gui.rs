@@ -86,11 +86,9 @@ struct App {
     error: Option<String>,
 }
 
-/// The address other devices should use. Connecting a UDP socket sends nothing.
-fn local_ip() -> String {
-    std::net::UdpSocket::bind("0.0.0.0:0")
-        .and_then(|s| s.connect("192.0.2.1:9").and(s.local_addr()))
-        .map_or("no network".into(), |a| a.ip().to_string())
+/// The address other devices should use.
+fn own_address() -> String {
+    local_ip().map_or("no network".into(), |a| a.to_string())
 }
 
 fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -135,7 +133,7 @@ impl App {
         let b = node.backend().clone();
         Self {
             saved: set.clone(), set, changed: None, sources: b.capture_sources(), targets: b.playback_targets(),
-            refreshed: Instant::now(), scanned: None, ip: local_ip(), error, node,
+            refreshed: Instant::now(), scanned: None, ip: own_address(), error, node,
         }
     }
 
@@ -224,6 +222,7 @@ impl App {
                     (LatencyMode::Low, "Low", "For video, games and calls. Needs good Wi-Fi or a cable."),
                     (LatencyMode::Balanced, "Balanced", "For everyday listening."),
                     (LatencyMode::Stable, "Stable", "For music on weak Wi-Fi."),
+                    (LatencyMode::Roaming, "Roaming", "For music while you walk between mesh points. Sound is 3 seconds behind."),
                 ] {
                     ui.selectable_value(&mut self.set.latency, m, l).on_hover_text(tip);
                 }
@@ -265,7 +264,7 @@ impl eframe::App for App {
         if self.scanned.map_or(true, |t| t.elapsed() > Duration::from_secs(3)) {
             self.scanned = Some(Instant::now());
             self.node.scan();
-            self.ip = local_ip();
+            self.ip = own_address();
         }
         if self.refreshed.elapsed() > Duration::from_secs(5) {
             self.refreshed = Instant::now();

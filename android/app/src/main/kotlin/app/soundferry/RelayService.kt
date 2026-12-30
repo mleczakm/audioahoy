@@ -15,13 +15,21 @@ import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.util.Log
 import org.json.JSONObject
+import java.io.IOException
 import kotlin.concurrent.thread
 
 /**
@@ -38,6 +46,37 @@ class RelayService : Service() {
     private var projection: MediaProjection? = null
     @Volatile private var recording = false
     private var shownText = ""
+    /** Set once the socket has been tied to Wi-Fi; see [tieToWifi]. */
+    private var tied = false
+
+    private val wifiWatch = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            // A tied socket must be moved to each new Wi-Fi connection.
+            handler.postDelayed({ tieToWifi(network) }, if (tied) 0 else 3000)
+        }
+        // Also called when the phone moves between mesh points and gets a new address.
+        override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) = Native.networkChanged()
+    }
+
+    /**
+     * When Wi-Fi has no internet, Android sends everything over mobile data,
+     * where devices at home can't be reached. Tying the socket to Wi-Fi fixes
+     * that. It is only done when needed, because a tied socket can't use USB
+     * tethering.
+     */
+    private fun tieToWifi(network: Network) {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val onMobile = cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val fd = Native.socketFd()
+        if (fd < 0 || !(tied || onMobile)) return
+        try {
+            ParcelFileDescriptor.fromFd(fd).use { network.bindSocket(it.fileDescriptor) }
+            tied = true
+            Native.networkChanged()
+        } catch (e: IOException) {
+            Log.w("SoundFerry", "Wi-Fi went away again", e)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -57,7 +96,9 @@ class RelayService : Service() {
         multicast = wm.createMulticastLock("soundferry").apply { acquire() }
         @SuppressLint("WakelockTimeout")
         wake = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "soundferry:relay").apply { acquire() }
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "soundferry:relay").apply { setReferenceCounted(false); acquire() }
+        getSystemService(ConnectivityManager::class.java)
+            .registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifiWatch, handler)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -111,6 +152,9 @@ class RelayService : Service() {
                 stopSelf()
                 return
             }
+            // Away from home: let the phone sleep. Joining Wi-Fi wakes us.
+            @SuppressLint("WakelockTimeout")
+            if (link == "Reconnecting" && n == 0 && !settings.hosting) wake?.release() else wake?.acquire()
             val text = when {
                 link == "Reconnecting" -> "Connection lost. Trying again..."
                 n == 1 -> "Connected to ${sessions!!.getJSONObject(0).optString("peer")}"
@@ -194,6 +238,7 @@ class RelayService : Service() {
     }
 
     override fun onDestroy() {
+        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(wifiWatch)
         handler.removeCallbacksAndMessages(null)
         stopRecording()
         wifi.forEach { it.release() }
