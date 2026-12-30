@@ -1,63 +1,119 @@
-# Every push to main is tested, built for all platforms and released.
-# Pull requests are tested and built only.
-name: Build and release
+# Pushing a version tag builds every package and publishes a release:
+#   git tag v0.1.0 && git push origin v0.1.0
+# Nothing is published unless every package builds and the Linux ones install.
+name: Release
 on:
   push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
+    tags: ["v*"]
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  test:
+  version:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      - id: v
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          have=$(sed -n '/^\[workspace.package\]/,/^\[profile/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$v" != "$have" ]; then
+            echo "::error::Tag is $v but Cargo.toml says $have. Update Cargo.toml first."
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - run: rustup update stable && rustup default stable
       - run: cargo test --release --locked -p soundferry-core
 
   linux:
+    needs: version
     strategy:
       matrix:
-        os: [ubuntu-22.04, ubuntu-22.04-arm]
+        # Built on 22.04 so the packages also run on older systems.
+        include:
+          - { os: ubuntu-22.04, nfpm: x86_64, sha: a80d5f724ed70b192ffa8a2bde469c013cef559c8afa3441eb51dd9a918beb6b }
+          - { os: ubuntu-22.04-arm, nfpm: arm64, sha: cfafa3bee852c45a52f2ebbfb063d715235f934d082dc64301a1b9957f3a4032 }
     runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
+      - name: Install nfpm
+        run: |
+          curl -sfL -o nfpm.tgz "https://github.com/goreleaser/nfpm/releases/download/v2.43.0/nfpm_2.43.0_Linux_${{ matrix.nfpm }}.tar.gz"
+          echo "${{ matrix.sha }}  nfpm.tgz" | sha256sum -c
+          sudo tar -C /usr/local/bin -xzf nfpm.tgz nfpm && rm nfpm.tgz
       - run: packaging/linux/build.sh
+      - name: Install each package on the systems it is for
+        run: |
+          try() { echo "::group::$1"; docker run --rm -v "$PWD/dist:/d:ro" "$1" sh -ec "$2 && soundferry --version && pactl --version"; echo "::endgroup::"; }
+          for i in debian:12 ubuntu:22.04 ubuntu:24.04; do
+            try $i 'apt-get update -qq && apt-get install -y -qq /d/*.deb >/dev/null'
+          done
+          try fedora:latest 'dnf install -y -q /d/*.rpm'
+          try opensuse/tumbleweed 'zypper -n --no-gpg-checks install /d/*.rpm >/dev/null'
+          if [ "$(uname -m)" = x86_64 ]; then
+            for i in archlinux:latest manjarolinux/base; do
+              try $i 'pacman -Syu --noconfirm >/dev/null && pacman -U --noconfirm /d/*.pkg.tar.zst'
+            done
+          fi
       - uses: actions/upload-artifact@v4
-        with: { name: "${{ matrix.os }}", path: dist/*.tar.gz, if-no-files-found: error }
+        with: { name: "${{ matrix.os }}", path: dist/*, if-no-files-found: error }
+
+  windows:
+    needs: version
+    runs-on: windows-2022
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static # no separate runtime to install
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable; rustup default stable
+      - run: cargo build --release --locked -p soundferry
+      - run: choco install innosetup --no-progress -y
+      - name: Make the installer and the portable zip
+        run: |
+          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" | Select-Object -First 1
+          & $iscc.FullName "/DVersion=$env:VERSION" packaging\windows\soundferry.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Compress-Archive target\release\soundferry.exe, LICENSE dist\SoundFerry-windows-portable.zip
+      - name: Does the installed app start?
+        shell: bash
+        run: |
+          MSYS_NO_PATHCONV=1 ./dist/SoundFerry-windows-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR='C:\sf'
+          /c/sf/soundferry.exe --version | grep "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/*, if-no-files-found: error }
 
   macos:
+    needs: version
     runs-on: macos-15
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
       - run: packaging/macos/build.sh
+      - run: dist/dmg/SoundFerry.app/Contents/MacOS/soundferry --version | grep "$VERSION"
       - uses: actions/upload-artifact@v4
         with: { name: macos, path: dist/*.dmg, if-no-files-found: error }
 
   android:
+    needs: version
     runs-on: ubuntu-24.04
     env:
+      VERSION: ${{ needs.version.outputs.version }}
       VERSION_CODE: ${{ github.run_number }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 17 }
-      - run: rustup update stable && rustup default stable
-      - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-      - run: cargo install cargo-ndk --locked
-      - run: (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;34.0.0" "ndk;27.2.12479018" > /dev/null
+      - uses: ./.github/actions/android-setup
       - name: Load signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -74,15 +130,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: android, path: dist/*.apk, if-no-files-found: error }
 
-  release:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [test, linux, macos, android]
+  publish:
+    needs: [linux, windows, macos, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
-      - run: gh release create "v0.1.${{ github.run_number }}" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
+      - run: cd dist && sha256sum * > SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

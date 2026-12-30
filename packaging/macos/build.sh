@@ -12,6 +12,7 @@ rm -rf dist/dmg dist/icon.iconset && mkdir -p $app/Contents/MacOS $app/Contents/
 lipo -create -output $app/Contents/MacOS/soundferry \
     target/aarch64-apple-darwin/release/soundferry target/x86_64-apple-darwin/release/soundferry
 cp packaging/macos/Info.plist $app/Contents/
+plutil -replace CFBundleShortVersionString -string "${VERSION:-0.1.0}" $app/Contents/Info.plist
 for s in 16 32 128 256; do
     sips -z $s $s desktop/icon.png --out dist/icon.iconset/icon_${s}x${s}.png >/dev/null
     sips -z $((s * 2)) $((s * 2)) desktop/icon.png --out dist/icon.iconset/icon_${s}x${s}@2x.png >/dev/null

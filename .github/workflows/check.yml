@@ -1,0 +1,39 @@
+# Pushes and pull requests: compile and test on every platform. No packages.
+name: Check
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+        shell: bash
+      - run: cargo test --release --locked -p soundferry-core
+      - run: cargo build --release --locked -p soundferry
+      - name: Does it start?
+        shell: bash
+        run: ./target/release/soundferry --version | grep soundferry
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/android-setup
+      - run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 28 build --locked -p soundferry-android
+      - run: ./gradlew --no-daemon compileReleaseSources processReleaseMainManifest -x cargoNdk
+        working-directory: android

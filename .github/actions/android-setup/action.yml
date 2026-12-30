@@ -1,0 +1,14 @@
+name: Android build tools
+description: Java, Rust targets, cargo-ndk, SDK and NDK
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with: { distribution: temurin, java-version: 17 }
+    - shell: bash
+      run: |
+        rustup update stable && rustup default stable
+        rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+        cargo install cargo-ndk --locked
+        (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;34.0.0" "ndk;27.2.12479018" > /dev/null
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"

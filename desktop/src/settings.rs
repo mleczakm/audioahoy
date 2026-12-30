@@ -55,6 +55,9 @@ impl Default for Settings {
 
 impl Settings {
     fn path() -> Option<PathBuf> {
+        if cfg!(windows) {
+            return Some(PathBuf::from(std::env::var_os("APPDATA")?).join("SoundFerry/settings.json"));
+        }
         let home = PathBuf::from(std::env::var_os("HOME")?);
         let base = if cfg!(target_os = "macos") {
             home.join("Library/Application Support")
@@ -75,12 +78,16 @@ impl Settings {
 
     pub fn save(&self) {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         let Some(p) = Self::path() else { return };
         let _ = std::fs::create_dir_all(p.parent().unwrap());
-        // The file holds pairing codes, so keep it private to this user.
         let tmp = p.with_extension("tmp");
-        let r = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create(true).truncate(true);
+        // The file holds pairing codes, so keep it private to this user. On
+        // Windows the AppData folder already is.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        let r = open.open(&tmp)
             .and_then(|mut f| f.write_all(&serde_json::to_vec_pretty(self).unwrap()))
             .and_then(|_| std::fs::rename(&tmp, &p));
         if let Err(e) = r {

@@ -1,5 +1,8 @@
+// No console window behind the app on Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 #[cfg_attr(target_os = "linux", path = "audio_linux.rs")]
-#[cfg_attr(target_os = "macos", path = "audio_macos.rs")]
+#[cfg_attr(not(target_os = "linux"), path = "audio_cpal.rs")]
 mod audio;
 mod gui;
 mod settings;
@@ -50,7 +53,20 @@ fn target(s: &str) -> Option<PlaybackTarget> {
     }
 }
 
+/// Lets the commands print when run from a terminal.
+#[cfg(windows)]
+fn attach_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    const PARENT: u32 = u32::MAX;
+    unsafe { AttachConsole(PARENT) };
+}
+
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    attach_console();
     let mut args = std::env::args().skip(1);
     let cmd = args.next();
     let backend: Arc<dyn AudioBackend> = match cmd.as_deref() {

@@ -5,6 +5,7 @@ Sends sound between computers and phones on your local network, encrypted, with 
 | | Sends system sound | Sends microphone | Plays received sound | Acts as a microphone for other apps |
 |---|---|---|---|---|
 | Linux (PipeWire or PulseAudio) | Yes, optionally muting the computer | Yes | Yes | Yes, built in |
+| Windows 10+ | Yes, no driver needed | Yes | Yes | With [VB-CABLE](https://vb-audio.com/Cable/) |
 | macOS 14.6+ | Yes, no driver needed | Yes | Yes | With [BlackHole](https://existential.audio/blackhole/) |
 | Android 9+ | Android 10+, if the other app allows it | Yes | Yes | No |
 
@@ -13,7 +14,7 @@ Sends sound between computers and phones on your local network, encrypted, with 
 1. Open SoundFerry on both devices. On the one that has the sound, turn on **Others can listen to**. Computers have it on already.
 2. On the other, pick the device from the list, type its six-digit code and press **Connect**.
 
-**Phone as a microphone:** on the computer, turn on **Others can send sound here** and pick the virtual microphone (Linux) or BlackHole (Mac). On the phone, turn on **Send it this phone's sound**, turn off listening, and connect. Then choose "SoundFerry-Microphone" or BlackHole in your call app.
+**Phone as a microphone:** on the computer, turn on **Others can send sound here** and pick the virtual microphone (Linux), BlackHole (Mac) or CABLE Input (Windows). On the phone, turn on **Send it this phone's sound**, turn off listening, and connect. Then choose "SoundFerry-Microphone", BlackHole or CABLE Output in your call app.
 
 **Over USB:** turn on USB tethering on the phone and type the computer's address by hand. This gives the lowest and steadiest delay.
 
@@ -32,7 +33,13 @@ The code is checked with SPAKE2, so it can't be worked out from recorded traffic
 
 ## Install
 
-- **Linux:** unpack the archive and run `./install.sh`.
+Get the file for your system from [Releases](https://github.com/mleczakm/soundferry/releases).
+
+- **Arch, Manjaro:** `sudo pacman -U soundferry-*.pkg.tar.zst`
+- **Debian, Ubuntu, Mint:** `sudo apt install ./soundferry_*.deb`
+- **Fedora, openSUSE:** `sudo dnf install ./soundferry-*.rpm`, or `sudo zypper install --allow-unsigned-rpm ./soundferry-*.rpm`
+- **Other Linux:** unpack the archive and run `./install.sh`.
+- **Windows:** run the setup file, or unpack the portable zip. It isn't signed, so Windows may show a warning: choose More info, then Run anyway. Allow it through the firewall on private networks when asked.
 - **Mac:** open the `.dmg` and drag the app to Applications. It isn't notarized by Apple, so the first time you must allow it under System Settings > Privacy & Security.
 - **Android:** open the `.apk` and allow installing from that source.
 
@@ -48,17 +55,25 @@ soundferry --help
 
 | | Command | Needs |
 |---|---|---|
-| Linux | `packaging/linux/build.sh` | Rust 1.95+ |
+| Linux | `packaging/linux/build.sh` | Rust 1.95+, [nfpm](https://nfpm.goreleaser.com) for the packages |
+| Windows | `cargo build --release -p soundferry` | Rust, Visual Studio Build Tools |
 | Mac | `packaging/macos/build.sh` | Rust, Xcode command line tools |
 | Android | `cd android && ./gradlew assembleRelease` | Rust with Android targets, `cargo install cargo-ndk`, JDK 17, SDK 35, NDK 27.2 |
 | Tests | `cargo test --release -p soundferry-core` | Rust |
 
-Every push to `main` runs `.github/workflows/release.yml`, which tests, builds all platforms and publishes a GitHub release.
+Pushes and pull requests are compiled and tested on every platform, without making packages. To release, set the version in `Cargo.toml`, then push a matching tag:
+
+```
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+That builds every package, test-installs the Linux and Windows ones, and publishes a GitHub release.
 
 For Android updates to install over each other, every build needs the same key. Create one with `keytool -genkeypair -keystore release.jks -alias soundferry -keyalg RSA -keysize 4096 -validity 10000`, then add these repository secrets: `ANDROID_KEYSTORE_BASE64` (`base64 -w0 release.jks`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Keep a copy of the key somewhere safe.
 
 ## Known limits
 
+- **Windows:** nothing is sent while the computer is silent, so the receiver may count a gap when sound starts again.
 - **Mac:** if the current output device also has a microphone, as many USB headsets do, its system sound can't be captured directly. SoundFerry says so instead of sending the microphone. Use BlackHole or another output.
 - **Android:** apps can forbid recording, and most paid music and video apps do. Phone calls can't be captured.
 - Stereo only.
@@ -66,5 +81,5 @@ For Android updates to install over each other, every build needs the same key. 
 ## Layout
 
 - `core/`: network protocol, encryption, codecs, jitter buffer, resampler
-- `desktop/`: window, command line, Linux and Mac audio
+- `desktop/`: window, command line, Linux, Mac and Windows audio
 - `android/`: Kotlin app and `native/`, its Rust audio layer
