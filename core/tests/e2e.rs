@@ -89,7 +89,7 @@ fn node_with_freeze(name: &str, pin: &str, host: bool) -> (Arc<Node>, Arc<Mutex<
         play: host.then_some(PlaybackTarget::Default),
         latency: LatencyMode::Balanced,
     };
-    (Node::start(Arc::new(b), NodeConfig { name: name.into(), pin: pin.into(), host }, 0).unwrap(), heard, freeze)
+    (Node::start(Arc::new(b), NodeConfig { name: name.into(), pin: pin.into(), host, web: None }, 0).unwrap(), heard, freeze)
 }
 
 fn request(port: u16, pin: &str, codec: Codec, mode: LatencyMode) -> ConnectRequest {
@@ -205,7 +205,7 @@ fn wrong_code_is_refused_then_locked_out() {
         c.connect(request(h.port(), &format!("{i}"), Codec::Opus, LatencyMode::Low)).unwrap();
         wait("failure", 5, || c.status().link == LinkState::Failed);
         msg = c.status().message.unwrap();
-        if i == 0 { assert_eq!(msg, "Wrong pairing code"); }
+        if i == 0 { assert_eq!(msg, "Wrong code"); }
     }
     assert!(msg.contains("refusing"), "{msg}");
     assert!(h.status().sessions.is_empty());
@@ -321,5 +321,29 @@ fn frozen_sound_devices_restart_by_themselves() {
     assert_eq!(h.status().sessions[0].restarts, 1);
     assert_eq!(c.status().sessions[0].restarts, 1);
     h.shutdown();
+    c.shutdown();
+}
+
+#[test]
+fn no_code_needed_unless_the_host_sets_one() {
+    let (h, _) = node("Host", "", true);
+    let (c, heard) = node("Phone", "", false);
+    c.connect(request(h.port(), "", Codec::Pcm24, LatencyMode::Balanced)).unwrap();
+    wait("connect", 3, || c.status().link == LinkState::Connected);
+    std::thread::sleep(Duration::from_millis(2500));
+    let b = heard.lock().clone();
+    assert!((pitch(&b[b.len() - 96_000..]) - 1000.0).abs() < 4.0);
+    h.shutdown();
+
+    let expect = |host_pin: &str, typed: &str, want: &str| {
+        let (h, _) = node("Host", host_pin, true);
+        c.connect(request(h.port(), typed, Codec::Opus, LatencyMode::Low)).unwrap();
+        wait("failure", 5, || c.status().link == LinkState::Failed);
+        assert!(c.status().message.unwrap().contains(want));
+        assert!(h.status().sessions.is_empty());
+        h.shutdown();
+    };
+    expect("123456", "", "asks for a code");
+    expect("", "123456", "doesn't use a code");
     c.shutdown();
 }

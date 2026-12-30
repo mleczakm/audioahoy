@@ -7,7 +7,10 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct Settings {
     pub name: String,
+    /// Ask others for `pin`. Off by default: this is meant for home networks.
+    pub code_on: bool,
     pub pin: String,
+    /// Off until the user turns it on, because no code is needed to listen.
     pub share_on: bool,
     pub share: CaptureSource,
     pub accept_on: bool,
@@ -21,6 +24,8 @@ pub struct Settings {
     pub quality: usize,
     pub latency: LatencyMode,
     pub volume: f32,
+    pub web_on: bool,
+    pub web: Option<WebIdentity>,
 }
 
 pub fn new_pin() -> String {
@@ -35,8 +40,9 @@ impl Default for Settings {
             .unwrap_or_else(|| "My computer".into());
         Self {
             name,
+            code_on: false,
             pin: new_pin(),
-            share_on: true,
+            share_on: false,
             share: CaptureSource::System,
             accept_on: false,
             play: if cfg!(target_os = "linux") { PlaybackTarget::VirtualMic } else { PlaybackTarget::Default },
@@ -49,6 +55,8 @@ impl Default for Settings {
             quality: DEFAULT_PRESET,
             latency: LatencyMode::Balanced,
             volume: 1.0,
+            web_on: true,
+            web: WebIdentity::generate(),
         }
     }
 }
@@ -68,11 +76,14 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let s: Self = Self::path()
+        let mut s: Self = Self::path()
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        s.save(); // keeps a freshly made pairing code
+        if s.web.is_none() {
+            s.web = WebIdentity::generate();
+        }
+        s.save(); // keeps a freshly made code and browser key
         s
     }
 
@@ -98,7 +109,8 @@ impl Settings {
     pub fn node_config(&self) -> NodeConfig {
         NodeConfig {
             name: self.name.clone(),
-            pin: self.pin.clone(),
+            pin: if self.code_on { self.pin.clone() } else { String::new() },
+            web: self.web.clone().filter(|_| self.web_on),
             host: HostConfig {
                 share: self.share_on.then(|| self.share.clone()),
                 play: self.accept_on.then(|| self.play.clone()),

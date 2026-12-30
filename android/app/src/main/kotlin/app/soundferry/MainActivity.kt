@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var sound: LinearLayout
     private lateinit var pin: TextView
+    private lateinit var codeRow: LinearLayout
     private lateinit var address: TextView
     private lateinit var share: Switch
     private lateinit var accept: Switch
@@ -106,7 +107,7 @@ class MainActivity : Activity() {
             addView(peers)
             val row = LinearLayout(context)
             addr = field("Address", settings.addr, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-            addrPin = field("Code", settings.addrPin, InputType.TYPE_CLASS_NUMBER)
+            addrPin = field("Code, if asked", settings.addrPin, InputType.TYPE_CLASS_NUMBER)
             row.addView(addr, LinearLayout.LayoutParams(0, dp(48), 3f).apply { rightMargin = dp(8) })
             row.addView(addrPin, LinearLayout.LayoutParams(0, dp(48), 2f))
             addView(row, spaced())
@@ -136,12 +137,7 @@ class MainActivity : Activity() {
         }
         page.card("Sound") { sound = this }
         page.card("This phone") {
-            label("To connect from another device, enter this there", DIM)
-            pin = label("", LAMP).apply {
-                textSize = 32f
-                typeface = Typeface.MONOSPACE
-                setTextIsSelectable(true)
-            }
+            label(Build.MODEL, LAMP).apply { textSize = 24f; setTypeface(typeface, Typeface.BOLD) }
             address = label("", TEXT).apply { setTextIsSelectable(true) }
             share = toggle("Others can listen to", settings.share) { on, v -> setSharing(on, v) }
             choice(SOURCES.map { it.second }, SOURCES.indexOfFirst { it.first == settings.shareSource }) {
@@ -155,7 +151,22 @@ class MainActivity : Activity() {
                 apply()
                 if (on) withPermissions(false) { RelayService.start(this@MainActivity) }
             }
-            addView(Button(context).apply {
+            toggle("Ask for a code", settings.codeOn) { on, _ ->
+                settings.codeOn = on
+                apply()
+                codeRow.visibility = if (on) View.VISIBLE else View.GONE
+            }
+            codeRow = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = if (settings.codeOn) View.VISIBLE else View.GONE
+            }
+            addView(codeRow)
+            pin = codeRow.label("", LAMP).apply {
+                textSize = 32f
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+            }
+            codeRow.addView(Button(context).apply {
                 text = "New code"
                 isAllCaps = false
                 setTextColor(TEXT)
@@ -255,7 +266,6 @@ class MainActivity : Activity() {
         settings.addrPin = addrPin.text.toString().trim()
         localError = when {
             settings.addr.isEmpty() -> "Pick a device or type its address"
-            settings.addrPin.isEmpty() -> "Type the code shown on the other device"
             !settings.listen && !settings.talk -> "Turn on listening, sending, or both"
             else -> null
         }
@@ -381,14 +391,14 @@ class MainActivity : Activity() {
         for (i in 0 until list.length()) {
             val p = list.getJSONObject(i)
             peers.addView(Button(this).apply {
-                text = "${p.getString("name")}   ${p.getString("addr").removeSuffix(":48800")}"
+                text = "${p.getString("name")}   ${p.getString("addr").removeSuffix(":48800")}" + if (p.optBoolean("needs_code")) "   (code)" else ""
                 isAllCaps = false
                 setTextColor(TEXT)
                 background = round(FIELD, 10)
                 stateListAnimator = null
                 setOnClickListener {
                     addr.setText(p.getString("addr"))
-                    addrPin.requestFocus()
+                    if (p.optBoolean("needs_code")) addrPin.requestFocus() else addrPin.setText("")
                 }
             }, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { topMargin = dp(8) })
         }

@@ -24,6 +24,9 @@ class Settings(context: Context) {
     var shareSource: String by Text("shareSource", "mic")
     var accept: Boolean by Flag("accept", false)
 
+    /** Ask others for [pin]. Off by default: this is meant for home networks. */
+    var codeOn: Boolean by Flag("codeOn", false)
+
     val pin: String
         get() = p.getString("pin", null) ?: newPin()
 
@@ -37,7 +40,7 @@ class Settings(context: Context) {
 
     fun hostJson(): String = JSONObject()
         .put("name", Build.MODEL)
-        .put("pin", pin)
+        .put("pin", if (codeOn) pin else "")
         .put("share", if (share) shareSource else JSONObject.NULL)
         .put("accept", accept)
         .put("latency", latency)

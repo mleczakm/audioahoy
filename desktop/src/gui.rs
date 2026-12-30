@@ -84,6 +84,8 @@ struct App {
     scanned: Option<Instant>,
     ip: String,
     error: Option<String>,
+    qr: Option<(String, qrcode::QrCode)>,
+    show_qr: bool,
 }
 
 /// The address other devices should use.
@@ -133,21 +135,13 @@ impl App {
         let b = node.backend().clone();
         Self {
             saved: set.clone(), set, changed: None, sources: b.capture_sources(), targets: b.playback_targets(),
-            refreshed: Instant::now(), scanned: None, ip: own_address(), error, node,
+            refreshed: Instant::now(), scanned: None, ip: own_address(), error, qr: None, show_qr: false, node,
         }
     }
 
     fn this_computer(&mut self, ui: &mut egui::Ui) {
         card(ui, "This computer", |ui| {
-            ui.label(RichText::new("Enter this on the other device").color(DIM));
-            ui.horizontal(|ui| {
-                let p = &self.set.pin;
-                let text = if p.len() == 6 { format!("{} {}", &p[..3], &p[3..]) } else { p.clone() };
-                ui.label(RichText::new(text).size(34.0).strong().color(LAMP).monospace());
-                if ui.button("New code").on_hover_text("Disconnects everyone").clicked() {
-                    self.set.pin = new_pin();
-                }
-            });
+            ui.label(RichText::new(&self.set.name).size(26.0).strong().color(LAMP));
             let port = self.node.port();
             let addr = if port == DEFAULT_PORT { self.ip.clone() } else { format!("{}:{port}", self.ip) };
             ui.horizontal(|ui| {
@@ -159,6 +153,55 @@ impl App {
             ui.add_enabled_ui(self.set.share_on, |ui| pick(ui, "share", &mut self.set.share, &self.sources));
             ui.checkbox(&mut self.set.accept_on, "Others can send sound here, played on");
             ui.add_enabled_ui(self.set.accept_on, |ui| pick(ui, "play", &mut self.set.play, &self.targets));
+            ui.separator();
+            ui.checkbox(&mut self.set.code_on, "Ask for a code").on_hover_text("Without a code, anyone on this network can connect.");
+            if self.set.code_on {
+                ui.horizontal(|ui| {
+                    let p = &self.set.pin;
+                    let text = if p.len() == 6 { format!("{} {}", &p[..3], &p[3..]) } else { p.clone() };
+                    ui.label(RichText::new(text).size(30.0).strong().color(LAMP).monospace());
+                    if ui.button("New code").on_hover_text("Disconnects everyone").clicked() {
+                        self.set.pin = new_pin();
+                    }
+                });
+            }
+            ui.checkbox(&mut self.set.web_on, "Let phones connect from a browser, by QR code");
+            if self.set.web_on && ui.button("Show QR code").clicked() {
+                self.show_qr = true;
+            }
+        });
+    }
+
+    fn qr_code(&mut self, ui: &mut egui::Ui) {
+        let (Some(id), Some(port), Some(ip)) = (&self.set.web, self.node.status().web_port, local_ip()) else {
+            ui.colored_label(BAD, "Join a network first.");
+            return;
+        };
+        let link = id.link(ip, port);
+        if self.qr.as_ref().map_or(true, |q| q.0 != link) {
+            self.qr = qrcode::QrCode::with_error_correction_level(&link, qrcode::EcLevel::L).ok().map(|q| (link.clone(), q));
+        }
+        let Some((_, q)) = &self.qr else { return };
+        let n = q.width();
+        let cell = (340.0 / (n + 8) as f32).floor().max(3.0);
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(cell * (n + 8) as f32), egui::Sense::hover());
+        ui.painter().rect_filled(r, 6.0, Color32::WHITE);
+        for (i, c) in q.to_colors().into_iter().enumerate().filter(|(_, c)| *c == qrcode::Color::Dark) {
+            let _ = c;
+            let at = r.min + Vec2::new((i % n + 4) as f32, (i / n + 4) as f32) * cell;
+            ui.painter().rect_filled(egui::Rect::from_min_size(at, Vec2::splat(cell)), 0.0, Color32::BLACK);
+        }
+        ui.label(RichText::new("Scan it with the phone's camera. Anyone with this code can connect, so treat it like a key.").color(DIM));
+        ui.horizontal(|ui| {
+            if ui.button("Done").clicked() {
+                self.show_qr = false;
+            }
+            if ui.button("Copy link").clicked() {
+                ui.ctx().copy_text(link);
+            }
+            if ui.button("Replace").on_hover_text("Makes a new code. Every browser has to scan it again.").clicked() {
+                self.set.web = WebIdentity::generate();
+            }
         });
     }
 
@@ -170,8 +213,12 @@ impl App {
                     ui.label(RichText::new("Looking for devices on this network...").color(DIM));
                 }
                 for p in &st.peers {
-                    if ui.selectable_label(self.set.addr == p.addr, format!("{}   {}", p.name, p.addr)).clicked() {
+                    let text = format!("{}   {}{}", p.name, p.addr.trim_end_matches(":48800"), if p.needs_code { "   (code)" } else { "" });
+                    if ui.selectable_label(self.set.addr == p.addr, text).clicked() {
                         self.set.addr = p.addr.clone();
+                        if !p.needs_code {
+                            self.set.addr_pin.clear();
+                        }
                     }
                 }
                 ui.horizontal(|ui| {
@@ -194,7 +241,7 @@ impl App {
                         self.node.disconnect();
                     }
                 } else {
-                    let ready = !self.set.addr.trim().is_empty() && !self.set.addr_pin.trim().is_empty() && (self.set.listen || self.set.talk);
+                    let ready = !self.set.addr.trim().is_empty() && (self.set.listen || self.set.talk);
                     let b = egui::Button::new(RichText::new("Connect").strong().color(BG)).fill(LAMP);
                     if ui.add_enabled(ready, b).clicked() {
                         self.error = self.node.connect(self.set.request()).err().map(|e| format!("{e:#}"));
@@ -293,6 +340,18 @@ impl eframe::App for App {
                 self.live(ui, &st);
             });
         });
+        if self.show_qr && self.set.web_on {
+            let shade = egui::Modal::new(egui::Id::unique("qr")).show(ui.ctx(), |ui| {
+                ui.set_width(380.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("Listen on a phone, without an app").heading().strong());
+                    self.qr_code(ui);
+                });
+            });
+            if shade.should_close() {
+                self.show_qr = false;
+            }
+        }
         if self.set != self.saved {
             // Wait for typing and dragging to settle before applying.
             let at = *self.changed.get_or_insert_with(Instant::now);

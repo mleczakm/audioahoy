@@ -20,7 +20,10 @@ const HELP: &str = "SoundFerry: send sound between your devices over the local n
   soundferry host               let other devices connect
       --share system|silent|mic|none|DEVICE   what they hear (default: system)
       --play default|mic|none|DEVICE          where their audio goes (default: none)
-  soundferry connect ADDRESS --pin CODE
+      --pin CODE                ask for a code (default: none needed)
+      --web yes|no              let browsers connect by link (default: yes)
+  soundferry connect ADDRESS
+      --pin CODE                if the other device asks for one
       --listen yes|no           hear the other device (default: yes)
       --output default|mic|DEVICE
       --talk mic|system|silent|DEVICE         send this computer's audio too
@@ -30,7 +33,7 @@ const HELP: &str = "SoundFerry: send sound between your devices over the local n
 
   Options for host and connect:
       --latency low|balanced|stable|roaming   (default: balanced)
-      --pin CODE   --name NAME   --port N   --stats
+      --name NAME   --port N   --stats
 
 In --play and --output, 'mic' is a virtual microphone other apps can use (Linux).";
 
@@ -90,6 +93,8 @@ fn main() -> Result<()> {
     s.share_on = cmd == "host";
     s.share = CaptureSource::System;
     s.accept_on = false;
+    s.code_on = false;
+    s.addr_pin.clear();
     s.listen = true;
     s.talk = false;
     s.output = PlaybackTarget::Default;
@@ -120,7 +125,8 @@ fn main() -> Result<()> {
                 "roaming" => LatencyMode::Roaming,
                 _ => bail!("--latency is low, balanced, stable or roaming"),
             },
-            "--pin" => { s.pin = v.clone(); s.addr_pin = v }
+            "--pin" => { s.code_on = true; s.pin = v.clone(); s.addr_pin = v }
+            "--web" => s.web_on = v == "yes",
             "--name" => s.name = v,
             "--port" => port = v.parse().context("--port needs a number")?,
             _ => bail!("unknown option {a}\n\n{HELP}"),
@@ -154,7 +160,10 @@ fn main() -> Result<()> {
     let q = quit.clone();
     ctrlc::set_handler(move || q.store(true, Relaxed))?;
     if cmd == "host" {
-        println!("{} is ready on port {}. Pairing code: {}", s.name, node.port(), s.pin);
+        println!("{} is ready on port {}. {}", s.name, node.port(), if s.code_on { format!("Code: {}", s.pin) } else { "No code needed".into() });
+        if let (Some(id), Some(port), Some(ip)) = (s.node_config().web, node.status().web_port, local_ip()) {
+            println!("In a browser: {}", id.link(ip, port));
+        }
     } else {
         node.connect(s.request())?;
     }

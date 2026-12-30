@@ -72,6 +72,7 @@ pub extern "system" fn Java_app_soundferry_Native_configure(mut env: JNIEnv, _: 
         let cfg = NodeConfig {
             name: h.name,
             pin: h.pin,
+            web: None,
             host: HostConfig {
                 share: h.share.map(Into::into),
                 play: h.accept.then_some(PlaybackTarget::Default),

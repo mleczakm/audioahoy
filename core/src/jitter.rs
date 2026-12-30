@@ -54,6 +54,8 @@ pub struct Player {
     dec: Decoder,
     queue: BTreeMap<u64, Vec<u8>>,
     next: Option<u64>,
+    /// Playback jumped ahead to here after an outage.
+    skipped_to: u64,
     scratch: Vec<f32>,
     rs: Resampler,
     rs_rate: u32,
@@ -84,6 +86,7 @@ impl Player {
             mode,
             queue: BTreeMap::new(),
             next: None,
+            skipped_to: 0,
             scratch: vec![0.0; cfg.frame as usize * 2],
             rs: Resampler::new(1.0),
             rs_rate: cfg.rate,
@@ -109,7 +112,7 @@ impl Player {
     pub fn insert(&mut self, seq: u64, payload: &[u8], now: Instant) {
         // Leftovers from an outage longer than the buffer say nothing about
         // ordinary jitter, so keep them out of the estimate.
-        if self.next.is_some_and(|n| n.saturating_sub(seq) as f64 * self.frame_secs() > self.mode.bounds().1) {
+        if seq < self.skipped_to {
             return;
         }
         let t = now.duration_since(self.epoch).as_secs_f64();
@@ -131,6 +134,7 @@ impl Player {
     fn restart(&mut self) {
         self.queue.clear();
         self.next = None;
+        self.skipped_to = 0;
         self.playing = false;
         self.rs.reset();
     }
@@ -292,6 +296,7 @@ impl Player {
         let to = from + extra;
         self.queue = self.queue.split_off(&to);
         self.next = Some(to);
+        self.skipped_to = to;
     }
 }
 

@@ -6,7 +6,8 @@ use crate::audio::*;
 use crate::codec::StreamCfg;
 use crate::crypto::{same, Keys, Pairing, HEADER, TAG};
 use crate::jitter::LatencyMode;
-use crate::session::{LocalIo, Session, SessionStatus, Start};
+use crate::audio_io::LocalIo;
+use crate::session::{Session, SessionStatus, Start};
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
-const MAGIC: &[u8; 4] = b"SFr1";
+const MAGIC: &[u8; 4] = b"SFr2";
+/// Length of a SPAKE2 message.
+const SPAKE: usize = 33;
 const T_PROBE: u8 = 0;
 const T_HERE: u8 = 1;
 const T_HELLO: u8 = 2;
@@ -41,8 +44,27 @@ pub struct HostConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeConfig {
     pub name: String,
+    /// Code others must enter. Empty lets anyone on the local network connect.
     pub pin: String,
     pub host: HostConfig,
+    /// Lets web browsers connect, when built with the `web` feature.
+    #[serde(default)]
+    pub web: Option<WebIdentity>,
+}
+
+/// Proves this device to browsers, and paired browsers to this device. Both
+/// travel in the link behind the QR code.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebIdentity {
+    pub cert: Vec<u8>,
+    pub key: Vec<u8>,
+    pub token: String,
+}
+
+impl std::fmt::Debug for WebIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WebIdentity(..)") // never print the secret
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -63,6 +85,7 @@ pub struct ConnectRequest {
 pub struct Peer {
     pub name: String,
     pub addr: String,
+    pub needs_code: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -81,6 +104,8 @@ pub struct Status {
     pub sessions: Vec<SessionStatus>,
     pub peers: Vec<Peer>,
     pub port: u16,
+    /// Port for browsers, if they may connect.
+    pub web_port: Option<u16>,
 }
 
 pub(crate) struct Shared {
@@ -93,20 +118,23 @@ pub(crate) struct Shared {
     audio_tx: Mutex<mpsc::Sender<AudioJob>>,
 }
 
-enum AudioJob {
-    Sync(Arc<Session>),
-    Stop(Arc<Session>),
-}
+/// Work for the thread that is allowed to block on sound devices.
+type AudioJob = Box<dyn FnOnce() + Send>;
 
 impl Shared {
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Relaxed))
     }
+    pub fn audio_job(&self, f: impl FnOnce() + Send + 'static) {
+        let _ = self.audio_tx.lock().send(Box::new(f));
+    }
     pub fn wake_audio(&self, s: &Arc<Session>) {
-        let _ = self.audio_tx.lock().send(AudioJob::Sync(s.clone()));
+        let s = s.clone();
+        self.audio_job(move || s.sync_audio());
     }
     fn stop_audio(&self, s: &Arc<Session>) {
-        let _ = self.audio_tx.lock().send(AudioJob::Stop(s.clone()));
+        let s = s.clone();
+        self.audio_job(move || s.stop_audio());
     }
 }
 
@@ -144,7 +172,9 @@ pub struct Node {
     link: Mutex<Option<Link>>,
     failure: Mutex<Option<String>>,
     peers: Mutex<HashMap<u64, (Peer, Instant)>>,
-    stopping: AtomicBool,
+    stopping: Arc<AtomicBool>,
+    #[cfg(feature = "web")]
+    web: Option<crate::web::WebHost>,
 }
 
 impl Link {
@@ -153,6 +183,14 @@ impl Link {
         self.failures += 1;
         self.phase = Phase::Waiting;
         self.next_try = now + Duration::from_secs((self.failures as u64).min(15));
+    }
+}
+
+/// Private, link-local and carrier-grade NAT addresses, plus this machine.
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => a.is_private() || a.is_loopback() || a.is_link_local() || (a.octets()[0] == 100 && a.octets()[1] & 0xC0 == 64),
+        IpAddr::V6(a) => a.is_loopback(),
     }
 }
 
@@ -187,8 +225,9 @@ impl Node {
             volume: AtomicU32::new(1.0f32.to_bits()),
             audio_tx: Mutex::new(audio_tx),
         });
+        let stopping = Arc::new(AtomicBool::new(false));
         let node = Arc::new(Self {
-            shared,
+            shared: shared.clone(),
             port,
             sessions: Default::default(),
             pending: Default::default(),
@@ -196,7 +235,9 @@ impl Node {
             link: Default::default(),
             failure: Default::default(),
             peers: Default::default(),
-            stopping: AtomicBool::new(false),
+            stopping: stopping.clone(),
+            #[cfg(feature = "web")]
+            web: crate::web::WebHost::start(shared.clone(), stopping).map_err(|e| eprintln!("browsers can't connect: {e:#}")).ok(),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(f);
         let n = node.clone();
@@ -205,10 +246,7 @@ impl Node {
         spawn("sf-tick", Box::new(move || Self::tick_loop(w)))?;
         spawn("sf-audio", Box::new(move || {
             while let Ok(j) = audio_rx.recv() {
-                match j {
-                    AudioJob::Sync(s) => s.sync_audio(),
-                    AudioJob::Stop(s) => s.stop_audio(),
-                }
+                j();
             }
         }))?;
         let host = node.shared.config.lock().host.clone();
@@ -237,6 +275,10 @@ impl Node {
     /// changed; they reconnect by themselves within a second or two.
     pub fn set_config(&self, new: NodeConfig) -> Result<()> {
         let old = std::mem::replace(&mut *self.shared.config.lock(), new.clone());
+        #[cfg(feature = "web")]
+        if let Some(w) = self.web.as_ref().filter(|_| old.host != new.host || old.web != new.web) {
+            w.drop_clients();
+        }
         if old.host != new.host || old.pin != new.pin {
             self.pending.lock().clear();
             let hosted: Vec<_> = self.sessions.lock().values().filter(|s| s.is_host).cloned().collect();
@@ -290,10 +332,17 @@ impl Node {
             },
         };
         let mut sessions: Vec<_> = self.sessions.lock().values().map(|s| s.status()).collect();
+        #[cfg(feature = "web")]
+        let web_port = self.web.as_ref().map(|w| {
+            sessions.extend(w.status());
+            w.port()
+        });
+        #[cfg(not(feature = "web"))]
+        let web_port = None;
         sessions.sort_by(|a, b| a.address.cmp(&b.address));
         let mut peers: Vec<_> = self.peers.lock().values().map(|p| p.0.clone()).collect();
         peers.sort_by(|a, b| (&a.name, &a.addr).cmp(&(&b.name, &b.addr)));
-        Status { link, message, sessions, peers, port: self.port }
+        Status { link, message, sessions, peers, port: self.port, web_port }
     }
 
     /// Call when the device joins a network or its address changes, to look for
@@ -311,6 +360,10 @@ impl Node {
     /// After sleep, sound devices often look open but are dead.
     fn woke_up(&self) {
         self.sessions.lock().values().for_each(|s| s.restart_audio());
+        #[cfg(feature = "web")]
+        if let Some(w) = &self.web {
+            w.restart_audio();
+        }
         self.network_changed();
     }
 
@@ -320,6 +373,11 @@ impl Node {
         for (_, s) in self.sessions.lock().drain() {
             s.close();
             s.stop_audio();
+        }
+        #[cfg(feature = "web")]
+        if let Some(w) = &self.web {
+            w.drop_clients();
+            std::thread::sleep(Duration::from_millis(30)); // let the goodbyes out
         }
         self.stopping.store(true, Relaxed);
         self.shared.backend.shutdown();
@@ -355,19 +413,20 @@ impl Node {
                 let mut r = vec![T_HERE];
                 r.extend(MAGIC);
                 r.extend(self.shared.device_id.to_be_bytes());
+                r.push(!c.pin.is_empty() as u8);
                 r.extend(c.name.bytes().take(64));
                 let _ = self.shared.socket.send_to(&r, from);
             }
-            T_HERE if rest.len() >= 8 => {
+            T_HERE if rest.len() >= 9 => {
                 let id = u64::from_be_bytes(rest[..8].try_into().unwrap());
-                let name = String::from_utf8_lossy(&rest[8..]).chars().filter(|c| !c.is_control()).collect();
+                let name = String::from_utf8_lossy(&rest[9..]).chars().filter(|c| !c.is_control()).collect();
                 let mut peers = self.peers.lock();
                 if peers.len() < 64 || peers.contains_key(&id) {
-                    peers.insert(id, (Peer { name, addr: from.to_string() }, Instant::now()));
+                    peers.insert(id, (Peer { name, addr: from.to_string(), needs_code: rest[8] != 0 }, Instant::now()));
                 }
             }
             T_HELLO if rest.len() > 4 => self.on_hello(rest, from),
-            T_REPLY if rest.len() > 4 + 32 => self.on_reply(rest),
+            T_REPLY if rest.len() == 4 + 32 + SPAKE + 1 => self.on_reply(rest),
             T_REFUSE if rest.len() >= 4 => {
                 let id = u32::from_be_bytes(rest[..4].try_into().unwrap());
                 let ours = matches!(&*self.link.lock(), Some(Link { phase: Phase::Pairing { id: i, .. }, .. }) if *i == id);
@@ -394,14 +453,20 @@ impl Node {
         }
         let mut bad = self.bad_pairings.lock();
         bad.retain(|t| t.elapsed() < Duration::from_secs(60));
-        if bad.len() + pending.len() >= MAX_BAD_PAIRINGS || self.sessions.lock().len() >= MAX_SESSIONS {
+        let pin = self.shared.config.lock().pin.clone();
+        // Without a code the network itself is the only gate, so hold it shut to
+        // anything from outside. There is also nothing to guess.
+        if pin.is_empty() && !is_local(from.ip()) {
+            return;
+        }
+        let full = if pin.is_empty() { pending.len() >= 64 } else { bad.len() + pending.len() >= MAX_BAD_PAIRINGS };
+        if full || self.sessions.lock().len() >= MAX_SESSIONS {
             let mut r = vec![T_REFUSE];
             r.extend(MAGIC);
             r.extend(id);
             let _ = self.shared.socket.send_to(&r, from);
             return;
         }
-        let pin = self.shared.config.lock().pin.clone();
         let (pairing, ours) = Pairing::host(&pin);
         let Ok(keys) = pairing.finish(msg, id_n) else { return };
         let mut reply = vec![T_REPLY];
@@ -409,6 +474,8 @@ impl Node {
         reply.extend(id);
         reply.extend(keys.confirm);
         reply.extend(ours);
+        // Only for a helpful message; nothing trusts it.
+        reply.push(!pin.is_empty() as u8);
         let _ = self.shared.socket.send_to(&reply, from);
         pending.insert(id_n, Pending { keys, reply, began: Instant::now() });
     }
@@ -439,7 +506,7 @@ impl Node {
             return;
         }
         let Some(p) = pairing.take() else { return };
-        let ok = p.finish(&rest[36..], id).ok().filter(|k| same(&k.confirm, &rest[4..36]));
+        let ok = p.finish(&rest[36..36 + SPAKE], id).ok().filter(|k| same(&k.confirm, &rest[4..36]));
         let Some(keys) = ok else {
             if l.ever_connected && l.failures > 0 {
                 // Another device may have taken over the old address, so keep
@@ -447,8 +514,15 @@ impl Node {
                 l.retry(Instant::now());
                 return;
             }
+            // Never retry without the code on the other side's say-so: that is
+            // just what an impostor would ask for.
+            let why = match (rest[36 + SPAKE] != 0, l.req.pin.trim().is_empty()) {
+                (true, true) => "This device asks for a code. Enter the one shown on it",
+                (true, false) => "Wrong code",
+                (false, _) => "This device doesn't use a code. Clear the code and try again",
+            };
             drop(link);
-            self.fail("Wrong pairing code");
+            self.fail(why);
             return;
         };
         let start = Start {
