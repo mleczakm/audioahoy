@@ -156,8 +156,8 @@ impl AudioBackend for Backend {
 
     fn capture_sources(&self) -> Vec<(CaptureSource, String)> {
         let mut v = vec![
-            (CaptureSource::System, crate::tr("Everything this computer plays", "Dźwięk systemowy").to_string()),
-            (CaptureSource::Microphone, crate::tr("Default microphone", "Domyślny mikrofon").to_string()),
+            (CaptureSource::System, crate::tr("system_audio").to_string()),
+            (CaptureSource::Microphone, crate::tr("default_mic").to_string()),
         ];
         if let Ok(l) = cpal::default_host().input_devices() {
             v.extend(l.filter_map(|d| label(&d)).map(|(id, n)| (CaptureSource::Device(id), n)));
@@ -166,7 +166,7 @@ impl AudioBackend for Backend {
     }
 
     fn playback_targets(&self) -> Vec<(PlaybackTarget, String)> {
-        let mut v = vec![(PlaybackTarget::Default, crate::tr("Default speakers", "Domyślne głośniki").to_string())];
+        let mut v = vec![(PlaybackTarget::Default, crate::tr("speakers").to_string())];
         if let Ok(l) = cpal::default_host().output_devices() {
             v.extend(l.filter_map(|d| label(&d)).map(|(id, n)| {
                 let n = if n.contains(CABLE) { format!("{n} (microphone for other apps)") } else { n };

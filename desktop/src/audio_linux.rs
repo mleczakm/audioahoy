@@ -270,9 +270,9 @@ impl AudioBackend for Backend {
 
     fn capture_sources(&self) -> Vec<(CaptureSource, String)> {
         let mut v = vec![
-            (CaptureSource::System, crate::tr("Everything this computer plays", "Dźwięk systemowy").to_string()),
-            (CaptureSource::SystemSilent, crate::tr("Everything, and mute this computer", "Dźwięk systemowy z wyciszeniem komputera").to_string()),
-            (CaptureSource::Microphone, crate::tr("Default microphone", "Domyślny mikrofon").to_string()),
+            (CaptureSource::System, crate::tr("system_audio").to_string()),
+            (CaptureSource::SystemSilent, crate::tr("mute").to_string()),
+            (CaptureSource::Microphone, crate::tr("default_mic").to_string()),
         ];
         if let Ok(l) = connect().and_then(|c| Ok(block_on(c.list_sources())?)) {
             v.extend(l.into_iter().filter_map(|s| {
@@ -286,8 +286,8 @@ impl AudioBackend for Backend {
 
     fn playback_targets(&self) -> Vec<(PlaybackTarget, String)> {
         let mut v = vec![
-            (PlaybackTarget::Default, crate::tr("Default speakers", "Domyślne głośniki").to_string()),
-            (PlaybackTarget::VirtualMic, crate::tr("Virtual microphone for other apps", "Wirtualny mikrofon dla aplikacji").to_string()),
+            (PlaybackTarget::Default, crate::tr("speakers").to_string()),
+            (PlaybackTarget::VirtualMic, crate::tr("virtual_mic").to_string()),
         ];
         if let Ok(l) = connect().and_then(|c| Ok(block_on(c.list_sinks())?)) {
             v.extend(l.into_iter().filter_map(|s| {

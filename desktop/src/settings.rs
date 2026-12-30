@@ -6,6 +6,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub language: String,
     pub device_id: u64,
     pub known: Vec<Known>,
     pub auto_switch: bool,
@@ -40,8 +41,9 @@ impl Default for Settings {
         let name = std::process::Command::new("hostname").output().ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(".local").to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| crate::tr("My computer", "Mój komputer").into());
+            .unwrap_or_else(|| crate::tr("my_pc").into());
         Self {
+            language: env!("BRAND_LOCALE").into(),
             device_id: new_device_id(),
             known: vec![],
             auto_switch: true,

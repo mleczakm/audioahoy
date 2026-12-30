@@ -16,6 +16,12 @@ Listen to your laptop on headphones paired with your phone, or use your phone as
 
 **GrajTam** to polskie wydanie tej samej aplikacji. Możesz połączyć GrajTam na telefonie z AudioAhoy na komputerze i odwrotnie. [Instrukcja po polsku](https://mleczakm.github.io/aplikacje/grajtam/) · [Odtwarzacz w przeglądarce](https://mleczakm.github.io/aplikacje/grajtam/app/)
 
+## Language
+
+Change **Language** at the top of the desktop or Android app at any time. Both editions include English, Polish, German, Spanish, French, Italian and Brazilian Portuguese. AudioAhoy starts in English and GrajTam in Polish. Your choice is saved separately for each app. The desktop QR link suggests the current language to the web player.
+
+Wybierz **Język** u góry okna lub ekranu telefonu. Zmiana języka nie wymaga ponownego łączenia ani instalowania drugiego wydania.
+
 ## Use it
 
 1. Open AudioAhoy on both devices. On the one that has the sound, turn on **Others can listen to**.

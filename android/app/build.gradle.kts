@@ -20,6 +20,7 @@ android {
     // A single Kotlin package and JNI bridge serve every distribution.
     buildFeatures { buildConfig = true }
     flavorDimensions += "brand"
+    sourceSets.getByName("main").assets.srcDir(rootDir.parentFile.resolve("i18n"))
     val brands = rootDir.parentFile.resolve("brands")
     brands.listFiles()!!.filter { it.resolve("brand.properties").isFile }.sortedBy { it.name }.forEach { dir ->
         val props = Properties().apply { dir.resolve("brand.properties").inputStream().use { load(it) } }
@@ -31,7 +32,7 @@ android {
             resValue("color", "background", "#" + prop("background"))
             resValue("color", "icon", "#" + prop("tile"))
             resValue("color", "lamp", "#" + prop("accent"))
-            buildConfigField("boolean", "POLISH", (prop("locale") == "pl").toString())
+            buildConfigField("String", "DEFAULT_LANGUAGE", "\"" + prop("locale") + "\"")
             for (key in listOf("background", "card", "field", "muted", "accent")) {
                 buildConfigField("int", key.uppercase(), "0xFF" + prop(key))
             }

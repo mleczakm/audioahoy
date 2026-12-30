@@ -33,6 +33,7 @@ jobs:
             python packaging/render.py
             cargo build --release --locked -p soundferry
             ./target/release/soundferry --version | grep "^$brand "
+            cargo test --release --locked -p soundferry i18n::tests
           done
 
   android:

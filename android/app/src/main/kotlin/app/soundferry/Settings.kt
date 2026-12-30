@@ -10,6 +10,7 @@ import java.security.SecureRandom
 class Settings(context: Context) {
     private val p = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    var language: String by Text("language", BuildConfig.DEFAULT_LANGUAGE)
     var addr: String by Text("addr", "")
     var addrPin: String by Text("addrPin", "")
     var listen: Boolean by Flag("listen", true)

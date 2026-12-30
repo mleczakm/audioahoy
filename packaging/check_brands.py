@@ -1,5 +1,7 @@
 """Check packaging inputs without building native code or signing anything."""
 from pathlib import Path
+import json
+import re
 import os
 import plistlib
 import subprocess
@@ -29,3 +31,20 @@ for brand in ("audioahoy", "grajtam"):
     assert f'Exec={brand}\n' in (dist / f"{brand}.desktop").read_text()
     assert f'/usr/bin/{brand},' in (dist / "nfpm.yaml").read_text()
     print("OK", brand)
+
+# The Android and desktop builds use exactly the same resource file.
+languages = json.loads((root / "i18n/catalog.json").read_text(encoding="utf-8"))
+codes = {lang["code"] for lang in languages}
+assert languages[0]["code"] == "en" and len(codes) == len(languages)
+required = set(languages[0]["strings"])
+for tree in ("desktop/src", "android/app/src/main/kotlin"):
+    for file in (root / tree).rglob("*"):
+        if file.suffix in (".rs", ".kt"):
+            keys = set(re.findall(r'\btr\("([^"]+)"\)', file.read_text(encoding="utf-8")))
+            assert keys <= required, (file, keys - required)
+for lang in languages:
+    assert set(lang["strings"]) == required, lang["code"]
+    assert lang["name"] and all(s.strip() for s in lang["strings"].values())
+for kit in (root / "brands").glob("*/brand.properties"):
+    assert re.search(r"^locale=(.+)$", kit.read_text(), re.M)[1] in codes
+print("OK", len(languages), "languages,", len(required), "messages each")

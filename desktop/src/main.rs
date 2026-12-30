@@ -8,9 +8,8 @@ mod gui;
 
 const PLAYER: &str = concat!("https://mleczakm.github.io/aplikacje/", env!("BRAND_SLUG"), "/app/");
 
-fn tr(en: &'static str, pl: &'static str) -> &'static str {
-    if env!("BRAND_LOCALE") == "pl" { pl } else { en }
-}
+mod i18n;
+use i18n::tr;
 mod settings;
 
 use anyhow::{bail, Context, Result};

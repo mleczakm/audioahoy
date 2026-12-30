@@ -48,8 +48,6 @@ private val DARK = BuildConfig.BACKGROUND
 private const val ASK_PROJECTION = 1
 private const val ASK_PERMISSION = 2
 
-internal fun tr(en: String, pl: String) = if (BuildConfig.POLISH) pl else en
-
 @SuppressLint("SetTextI18n", "UseSwitchCompatOrMaterialCode")
 class MainActivity : Activity() {
     private lateinit var settings: Settings
@@ -76,6 +74,7 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         settings = Settings(this)
+        Languages.load(this, settings.language)
         volumeControlStream = AudioManager.STREAM_MUSIC
         // Consent to record other apps ends with the process, so sharing them
         // cannot carry over from last time.
@@ -104,22 +103,37 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
-        page.card(tr("Connect to another device", "Połącz z urządzeniem")) {
+        page.label(tr("language"), DIM)
+        val current = Languages.index
+        page.choice(Languages.names, current) { i ->
+            if (i != current && current == Languages.index) {
+                val draft = addr.text.toString()
+                val code = addrPin.text.toString()
+                settings.language = Languages.select(i)
+                shownPeers = ""
+                ticks = 0
+                localError = null
+                setContentView(build())
+                addr.setText(draft)
+                addrPin.setText(code)
+            }
+        }
+        page.card(tr("other")) {
             peers = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
             addView(peers)
             val row = LinearLayout(context)
-            addr = field(tr("Address", "Adres"), settings.addr, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-            addrPin = field(tr("Code, if asked", "Kod (opcjonalny)"), settings.addrPin, InputType.TYPE_CLASS_NUMBER)
+            addr = field(tr("address"), settings.addr, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+            addrPin = field(tr("optional_code"), settings.addrPin, InputType.TYPE_CLASS_NUMBER)
             row.addView(addr, LinearLayout.LayoutParams(0, dp(48), 3f).apply { rightMargin = dp(8) })
             row.addView(addrPin, LinearLayout.LayoutParams(0, dp(48), 2f))
             addView(row, spaced())
-            toggle(tr("Listen to it on this phone", "Słuchaj na telefonie"), settings.listen) { on, _ -> settings.listen = on }
-            toggle(tr("Send it this phone's sound", "Wysyłaj dźwięk telefonu"), settings.talk) { on, _ -> settings.talk = on }
+            toggle(tr("listen_phone"), settings.listen) { on, _ -> settings.listen = on }
+            toggle(tr("send_phone"), settings.talk) { on, _ -> settings.talk = on }
             choice(SOURCES.map { it.second }, SOURCES.indexOfFirst { it.first == settings.talkSource }) { settings.talkSource = SOURCES[it].first }
-            toggle(tr("If it goes away, switch to another one I’ve used", "Po utracie połączenia wybierz inne znane urządzenie"), settings.autoSwitch) { on, _ -> settings.autoSwitch = on }
-            label(tr("Quality", "Jakość"), DIM)
-            choice(Native.presets().split("\n"), settings.quality) { settings.quality = it }
-            label(tr("Delay", "Opóźnienie"), DIM)
+            toggle(tr("auto_switch"), settings.autoSwitch) { on, _ -> settings.autoSwitch = on }
+            label(tr("quality"), DIM)
+            choice(Native.presets().split("\n").map { Languages.translate(it) }, settings.quality) { settings.quality = it }
+            label(tr("delay"), DIM)
             choice(DELAYS.map { it.second }, DELAYS.indexOfFirst { it.first == settings.latency }) {
                 if (settings.latency != DELAYS[it].first) {
                     settings.latency = DELAYS[it].first
@@ -138,23 +152,23 @@ class MainActivity : Activity() {
             addView(connect, LinearLayout.LayoutParams(MATCH_PARENT, dp(52)).apply { topMargin = dp(12) })
             status = label("", DIM)
         }
-        page.card(tr("Sound", "Dźwięk")) { sound = this }
-        page.card(tr("This phone", "Ten telefon")) {
+        page.card(tr("sound")) { sound = this }
+        page.card(tr("phone")) {
             label(Build.MODEL, LAMP).apply { textSize = 24f; setTypeface(typeface, Typeface.BOLD) }
             address = label("", TEXT).apply { setTextIsSelectable(true) }
-            share = toggle(tr("Others can listen to", "Udostępniaj dźwięk"), settings.share) { on, v -> setSharing(on, v) }
+            share = toggle(tr("share"), settings.share) { on, v -> setSharing(on, v) }
             choice(SOURCES.map { it.second }, SOURCES.indexOfFirst { it.first == settings.shareSource }) {
                 if (settings.shareSource != SOURCES[it].first) {
                     settings.shareSource = SOURCES[it].first
                     if (settings.share) setSharing(true, share)
                 }
             }
-            accept = toggle(tr("Others can send sound here", "Odbieraj dźwięk"), settings.accept) { on, _ ->
+            accept = toggle(tr("accept"), settings.accept) { on, _ ->
                 settings.accept = on
                 apply()
                 if (on) withPermissions(false) { RelayService.start(this@MainActivity) }
             }
-            toggle(tr("Ask for a code", "Wymagaj kodu"), settings.codeOn) { on, _ ->
+            toggle(tr("ask_code"), settings.codeOn) { on, _ ->
                 settings.codeOn = on
                 apply()
                 codeRow.visibility = if (on) View.VISIBLE else View.GONE
@@ -170,7 +184,7 @@ class MainActivity : Activity() {
                 setTextIsSelectable(true)
             }
             codeRow.addView(Button(context).apply {
-                text = tr("New code", "Nowy kod")
+                text = tr("new_code")
                 isAllCaps = false
                 setTextColor(TEXT)
                 background = round(FIELD, 12)
@@ -268,8 +282,8 @@ class MainActivity : Activity() {
         settings.addr = addr.text.toString().trim()
         settings.addrPin = addrPin.text.toString().trim()
         localError = when {
-            settings.addr.isEmpty() -> tr("Pick a device or type its address", "Wybierz urządzenie lub wpisz jego adres")
-            !settings.listen && !settings.talk -> tr("Turn on listening, sending, or both", "Włącz odbiór lub wysyłanie dźwięku")
+            settings.addr.isEmpty() -> tr("pick")
+            !settings.listen && !settings.talk -> tr("choose")
             else -> null
         }
         if (localError != null) return
@@ -297,13 +311,13 @@ class MainActivity : Activity() {
     /** Gets whatever Android requires to record this source, then calls [then]. */
     private fun withSource(source: String, then: (Boolean) -> Unit) {
         if (source == "system" && Build.VERSION.SDK_INT < 29) {
-            localError = tr("Sending sound from other apps needs Android 10 or newer", "Do wysyłania dźwięku z innych aplikacji potrzebujesz Androida 10 lub nowszego")
+            localError = tr("android_version")
             then(false)
             return
         }
         withPermissions(true) { ok ->
             if (!ok) {
-                localError = tr("Allow microphone access in Android settings. Android also requires it to record other apps", "Zezwól na dostęp do mikrofonu w ustawieniach Androida. To pozwolenie jest też wymagane przy nagrywaniu innych aplikacji.")
+                localError = tr("mic_access")
                 then(false)
             } else if (source == "system" && !RelayService.projecting) {
                 afterPermission = then
@@ -342,7 +356,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         if (code != ASK_PROJECTION) return
         val ok = result == RESULT_OK && data != null
-        if (ok) RelayService.start(this, data) else localError = tr("Android needs your permission to share sound from other apps", "Zezwól na udostępnianie dźwięku z innych aplikacji")
+        if (ok) RelayService.start(this, data) else localError = tr("consent")
         afterPermission.also { afterPermission = null }?.invoke(ok)
     }
 
@@ -353,7 +367,7 @@ class MainActivity : Activity() {
             if (ticks++ % 12 == 0) {
                 Native.scan()
                 val port = JSONObject(Native.status()).optInt("port")
-                address.text = tr("Address  ", "Adres  ") + (localIp() ?: tr("no network", "brak sieci")) + if (port == 48800) "" else ":$port"
+                address.text = tr("address") + "  " + (localIp() ?: tr("offline")) + if (port == 48800) "" else ":$port"
             }
             show(JSONObject(Native.status()))
             handler.postDelayed(this, 250)
@@ -368,13 +382,13 @@ class MainActivity : Activity() {
     private fun show(s: JSONObject) {
         val link = s.optString("link", "Idle")
         busy = link == "Connecting" || link == "Connected" || link == "Reconnecting"
-        connect.text = if (busy) tr("Disconnect", "Rozłącz") else tr("Connect", "Połącz")
+        connect.text = if (busy) tr("disconnect") else tr("connect")
         val problem = RelayService.lastError ?: localError ?: if (s.isNull("message")) null else s.optString("message")
         status.setTextColor(if (problem != null) BAD else DIM)
-        status.text = problem ?: when (link) {
-            "Connecting" -> tr("Connecting...", "Łączenie…")
-            "Connected" -> tr("Connected", "Połączono")
-            "Reconnecting" -> tr("Connection lost. Trying again...", "Utracono połączenie. Ponawiam próbę…")
+        status.text = problem?.let { Languages.translate(it) } ?: when (link) {
+            "Connecting" -> tr("connecting")
+            "Connected" -> tr("connected")
+            "Reconnecting" -> tr("retry")
             else -> ""
         }
         if (busy) localError = null
@@ -390,11 +404,11 @@ class MainActivity : Activity() {
         if (list.toString() == shownPeers) return
         shownPeers = list.toString()
         peers.removeAllViews()
-        if (list.length() == 0) peers.label(tr("Looking for devices on this network...", "Wyszukiwanie urządzeń w sieci…"), DIM)
+        if (list.length() == 0) peers.label(tr("search"), DIM)
         for (i in 0 until list.length()) {
             val p = list.getJSONObject(i)
             peers.addView(Button(this).apply {
-                text = "${p.getString("name")}   ${p.getString("addr").removeSuffix(":48800")}" + if (p.optBoolean("needs_code")) tr("   (code)", "   (kod)") else ""
+                text = "${p.getString("name")}   ${p.getString("addr").removeSuffix(":48800")}" + if (p.optBoolean("needs_code")) tr("code_badge") else ""
                 isAllCaps = false
                 setTextColor(TEXT)
                 background = round(FIELD, 10)
@@ -409,7 +423,7 @@ class MainActivity : Activity() {
 
     private fun showSessions(list: JSONArray) {
         sound.removeAllViews()
-        if (list.length() == 0) sound.label(tr("Nothing is connected yet.", "Brak połączonych urządzeń."), DIM)
+        if (list.length() == 0) sound.label(tr("no_sessions"), DIM)
         for (i in 0 until list.length()) {
             val s = list.getJSONObject(i)
             sound.label(s.optString("peer").ifEmpty { s.optString("address") }, TEXT)
@@ -418,15 +432,15 @@ class MainActivity : Activity() {
                 if (player == null) return@let
                 val delay = player.optDouble("buffer_ms") + s.optDouble("rtt_ms") / 2
                 val lost = player.optLong("lost")
-                sound.label(tr("Receiving ${describe(c)}, ${delay.toInt()} ms delay", "Odbiór ${describe(c)}, opóźnienie ${delay.toInt()} ms") + if (lost > 0) tr(", $lost packets lost", ", utracone pakiety: $lost") else "", DIM)
+                sound.label(tr("receiving") + " " + describe(c) + ", " + tr("latency") + " ${delay.toInt()} ms" + if (lost > 0) ", " + tr("lost") + " $lost" else "", DIM)
                 val pk = player.optJSONArray("peak")
                 sound.meter(max(pk?.optDouble(0) ?: 0.0, pk?.optDouble(1) ?: 0.0))
             }
             s.optJSONObject("sending")?.let { c ->
-                sound.label(tr("Sending ", "Wysyłanie ") + describe(c), DIM)
+                sound.label(tr("sending") + " " + describe(c), DIM)
                 sound.meter(s.optDouble("send_peak"))
             }
-            if (!s.isNull("error")) sound.label(s.optString("error"), BAD)
+            if (!s.isNull("error")) sound.label(Languages.translate(s.optString("error")), BAD)
         }
     }
 
@@ -450,8 +464,8 @@ class MainActivity : Activity() {
     }
 
     private companion object {
-        val SOURCES = listOf("mic" to tr("Microphone", "Mikrofon"), "system" to tr("Sound from other apps", "Dźwięk z innych aplikacji"))
-        val DELAYS = listOf("Low" to tr("Low: video, games, calls", "Niskie – filmy, gry i rozmowy"), "Balanced" to tr("Balanced: everyday listening", "Średnie – codzienne słuchanie"), "Stable" to tr("Stable: music on weak Wi-Fi", "Stabilne – muzyka przy słabym Wi-Fi"),
-            "Roaming" to tr("Roaming: moving around, 3 s behind", "Roaming – w ruchu, opóźnienie 3 s"))
+        val SOURCES get() = listOf("mic" to tr("mic"), "system" to tr("apps"))
+        val DELAYS get() = listOf("Low" to tr("low_mobile"), "Balanced" to tr("balanced_mobile"), "Stable" to tr("stable_mobile"),
+            "Roaming" to tr("roaming_mobile"))
     }
 }

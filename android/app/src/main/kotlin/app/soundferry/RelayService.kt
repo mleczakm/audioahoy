@@ -92,8 +92,9 @@ class RelayService : Service() {
     override fun onCreate() {
         super.onCreate()
         settings = Settings(this)
+        Languages.load(this, settings.language)
         getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel(CHANNEL, tr("Connection", "Połączenie"), NotificationManager.IMPORTANCE_LOW))
+            .createNotificationChannel(NotificationChannel(CHANNEL, tr("connection"), NotificationManager.IMPORTANCE_LOW))
         val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         // Low-latency mode only counts while the screen is on; the older mode
         // keeps Wi-Fi awake with the screen off.
@@ -139,7 +140,7 @@ class RelayService : Service() {
     }
 
     private fun goForeground(projecting: Boolean) {
-        val n = notification(tr("Ready", "Gotowe"))
+        val n = notification(tr("ready"))
         if (Build.VERSION.SDK_INT < 29) {
             startForeground(ID, n)
             return
@@ -169,10 +170,10 @@ class RelayService : Service() {
             @SuppressLint("WakelockTimeout")
             if (asleep && !settings.hosting) wake?.release() else wake?.acquire()
             val text = when {
-                link == "Reconnecting" -> tr("Connection lost. Trying again...", "Utracono połączenie. Ponawiam próbę…")
-                n == 1 -> tr("Connected to ", "Połączono z ") + sessions!!.getJSONObject(0).optString("peer")
-                n > 1 -> tr("Connected to $n devices", "Połączone urządzenia: $n")
-                else -> tr("Ready for other devices to connect", "Gotowy do połączenia z innymi urządzeniami")
+                link == "Reconnecting" -> tr("retry")
+                n == 1 -> tr("peer") + " " + sessions!!.getJSONObject(0).optString("peer")
+                n > 1 -> tr("peers") + " $n"
+                else -> tr("available")
             }
             if (text != shownText) {
                 shownText = text
@@ -191,7 +192,7 @@ class RelayService : Service() {
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, tr("Stop", "Zatrzymaj"), stop).build())
+            .addAction(Notification.Action.Builder(null, tr("stop"), stop).build())
             .build()
     }
 
