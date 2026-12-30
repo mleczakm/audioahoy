@@ -37,13 +37,13 @@ import java.util.Locale
 import kotlin.math.log10
 import kotlin.math.max
 
-private const val CARD = 0xFF1B2730.toInt()
-private const val FIELD = 0xFF273641.toInt()
+private const val CARD = 0xFF0C2836.toInt()
+private const val FIELD = 0xFF193A49.toInt()
 private const val TEXT = 0xFFE8EEF1.toInt()
-private const val DIM = 0xFF9CAEB9.toInt()
+private const val DIM = 0xFFADC5CD.toInt()
 private const val LAMP = 0xFFFFB44D.toInt()
 private const val BAD = 0xFFFF8A7A.toInt()
-private const val DARK = 0xFF121B22.toInt()
+private const val DARK = 0xFF031925.toInt()
 
 private const val ASK_PROJECTION = 1
 private const val ASK_PERMISSION = 2

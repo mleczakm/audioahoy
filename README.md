@@ -1,6 +1,10 @@
 # SoundFerry
 
-Sends sound between computers and phones on your local network, encrypted, with no account and no server.
+[![SoundFerry — stream audio between devices over Wi-Fi](branding/github.jpg)](https://mleczakm.github.io/aplikacje/soundferry/en/)
+
+Listen to your laptop on headphones paired with your phone, or use your phone as a microphone for your computer. SoundFerry sends encrypted audio directly over your local network. No account or server required.
+
+[Getting started](https://mleczakm.github.io/aplikacje/soundferry/en/) · [Po polsku](https://mleczakm.github.io/aplikacje/soundferry/) · [Build from source](#build) · [Brand assets](branding/)
 
 | | Sends system sound | Sends microphone | Plays received sound | Acts as a microphone for other apps |
 |---|---|---|---|---|
@@ -41,7 +45,7 @@ The code is checked with SPAKE2, so it can't be worked out from recorded traffic
 
 ## Install
 
-Get the file for your system from [Releases](https://github.com/mleczakm/soundferry/releases).
+Check [Releases](https://github.com/mleczakm/soundferry/releases) for packages. If none are available yet, [build from source](#build).
 
 - **Arch, Manjaro:** `sudo pacman -U soundferry-*.pkg.tar.zst`
 - **Debian, Ubuntu, Mint:** `sudo apt install ./soundferry_*.deb`

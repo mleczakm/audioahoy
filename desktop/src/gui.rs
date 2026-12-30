@@ -5,11 +5,11 @@ use soundferry_core::*;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const BG: Color32 = Color32::from_rgb(0x12, 0x1B, 0x22);
-const CARD: Color32 = Color32::from_rgb(0x1B, 0x27, 0x30);
-const FIELD: Color32 = Color32::from_rgb(0x27, 0x36, 0x41);
+const BG: Color32 = Color32::from_rgb(0x03, 0x19, 0x25);
+const CARD: Color32 = Color32::from_rgb(0x0C, 0x28, 0x36);
+const FIELD: Color32 = Color32::from_rgb(0x19, 0x3A, 0x49);
 const TEXT: Color32 = Color32::from_rgb(0xE8, 0xEE, 0xF1);
-const DIM: Color32 = Color32::from_rgb(0x9C, 0xAE, 0xB9);
+const DIM: Color32 = Color32::from_rgb(0xAD, 0xC5, 0xCD);
 const LAMP: Color32 = Color32::from_rgb(0xFF, 0xB4, 0x4D);
 const BAD: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x7A);
 
