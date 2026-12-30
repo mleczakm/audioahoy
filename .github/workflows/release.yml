@@ -4,6 +4,12 @@
 # No packages are published unless every package builds and the Linux ones install.
 name: Release
 on:
+  workflow_dispatch:
+    inputs:
+      android_certificate:
+        description: Rebuild the two v0.1.0 Android packages with this certificate SHA-256
+        required: true
+        type: string
   push:
     tags: ["v*"]
 
@@ -12,6 +18,7 @@ permissions:
 
 jobs:
   version:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -120,39 +127,68 @@ jobs:
 
   android:
     needs: version
+    if: >-
+      always() && !cancelled() &&
+      (needs.version.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
     env:
-      VERSION: ${{ needs.version.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version || '0.1.0' }}
       VERSION_CODE: ${{ github.run_number }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/android-setup
-      - name: Load signing key
+        with:
+          persist-credentials: false
+      - name: Validate owner-provided certificate fingerprint
+        if: github.event_name == 'workflow_dispatch'
         env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          CERT: ${{ inputs.android_certificate }}
+        run: '[[ "$CERT" =~ ^[0-9a-f]{64}$ ]]'
+      - name: Check out the exact published sources for the one-time rebuild
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          ref: 9b19c294131a638d0c3bb5572d0a383868fc6d7f
+          path: original
+          persist-credentials: false
+      - uses: ./.github/actions/android-setup
+      - name: Sign both APKs and verify their certificates
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERT: ${{ inputs.android_certificate }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            (cd original && bash ../packaging/android/build.sh)
+            mv original/dist dist
           else
-            echo "::warning::No signing key set. Each APK gets a new debug key, so updates need an uninstall first. See the README."
+            bash packaging/android/build.sh
           fi
-      - run: ./gradlew --no-daemon assembleRelease
-        working-directory: android
-      - name: Collect both signed APKs
-        run: |
-          mkdir dist
-          for brand in audioahoy grajtam; do
-            display=$(sed -n 's/^name=//p' "brands/$brand/brand.properties")
-            cp "android/app/build/outputs/apk/$brand/release/app-$brand-release.apk" "dist/$display-android.apk"
-          done
       - uses: actions/upload-artifact@v4
         with: { name: android, path: dist/*.apk, if-no-files-found: error }
 
+  replace-android:
+    if: always() && !cancelled() && needs.android.result == 'success' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: android
+    runs-on: ubuntu-24.04
+    concurrency: rebuild-v0.1.0-android
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with: { name: android, path: dist }
+      - name: Replace both test APKs and verify checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 packaging/android/rebuild.py
+
   publish:
+    if: github.event_name == 'push'
     needs: [linux, windows, macos, android]
     runs-on: ubuntu-24.04
     permissions:

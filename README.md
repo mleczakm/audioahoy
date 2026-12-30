@@ -108,7 +108,11 @@ git tag v0.1.0 && git push origin v0.1.0
 
 Or create a release with that new tag on the GitHub website. Either way, that builds every package, test-installs the Linux and Windows ones, and adds them to the GitHub release.
 
-For Android updates to install over each other, every build needs the same key. Create one with `keytool -genkeypair -keystore release.jks -alias audioahoy -keyalg RSA -keysize 4096 -validity 10000`, then add these repository secrets: `ANDROID_KEYSTORE_BASE64` (`base64 -w0 release.jks`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Keep a copy of the key somewhere safe.
+### Android signing
+
+On the maintainer’s Mac or Linux machine, run `python3 packaging/android/setup.py` from the persistent clone of `mleczakm/audioahoy`. It needs JDK 17+, Python 3, Git and GitHub CLI signed in with permissions to manage Actions secrets and run workflows. The command creates a single release key in the ignored `.android-signing/` directory, uploads four Actions secrets via standard input, then requests a one-time rebuild of the two test-signed v0.1.0 APKs. Back up the entire private directory separately in encrypted storage. Never commit it, share it or remove it with `git clean -x`.
+
+Releases require `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Both APK signatures are verified before upload. The manual rebuild uses the original source commit and updates only the two APKs, checksums and signing note. Regular tag builds still produce all platforms. Pull-request checks use a disposable key and publish nothing.
 
 ## Known limits
 

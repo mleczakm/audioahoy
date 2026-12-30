@@ -41,6 +41,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/android-setup
-      - run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 28 build --locked -p soundferry-android
-      - run: ./gradlew --no-daemon assembleRelease -x cargoNdk
-        working-directory: android
+      - name: Build and verify both APKs with a disposable signing key
+        run: bash packaging/android/test-build.sh

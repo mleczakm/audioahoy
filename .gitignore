@@ -6,3 +6,9 @@ android/app/build/
 android/app/src/main/jniLibs/
 android/local.properties
 .DS_Store
+
+# Personal Android signing material, including bootstrap state and passwords.
+/.android-signing/
+*.jks
+*.keystore
+*.p12
