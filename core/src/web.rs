@@ -121,7 +121,8 @@ pub struct WebHost {
 
 impl WebHost {
     pub(crate) fn start(shared: Arc<Shared>, stopping: Arc<AtomicBool>) -> Result<Self> {
-        let port = if shared.socket.local_addr()?.port() == crate::DEFAULT_PORT { crate::DEFAULT_WEB_PORT } else { 0 };
+        // Always the next one up, so that browsers find it again after a restart.
+        let port = shared.socket.local_addr()?.port().checked_add(1).unwrap_or(0);
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))
             .or_else(|_| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)))
             .context("opening the port for browsers")?;

@@ -17,4 +17,3 @@ pub use node::*;
 pub use session::SessionStatus;
 
 pub const DEFAULT_PORT: u16 = 48800;
-pub const DEFAULT_WEB_PORT: u16 = 48801;
