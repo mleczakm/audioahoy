@@ -1,6 +1,7 @@
 # Pushing a version tag builds every package and publishes a release:
 #   git tag v0.1.0 && git push origin v0.1.0
-# Nothing is published unless every package builds and the Linux ones install.
+# Creating a release with a new tag on the GitHub website works too.
+# No packages are published unless every package builds and the Linux ones install.
 name: Release
 on:
   push:
@@ -139,6 +140,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
       - run: cd dist && sha256sum * > SHA256SUMS.txt
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+      - name: Publish, or add the packages if the release was made on the website
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+          fi

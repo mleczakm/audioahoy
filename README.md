@@ -83,7 +83,7 @@ Pushes and pull requests are compiled and tested on every platform, without maki
 git tag v0.1.0 && git push origin v0.1.0
 ```
 
-That builds every package, test-installs the Linux and Windows ones, and publishes a GitHub release.
+Or create a release with that new tag on the GitHub website. Either way, that builds every package, test-installs the Linux and Windows ones, and adds them to the GitHub release.
 
 For Android updates to install over each other, every build needs the same key. Create one with `keytool -genkeypair -keystore release.jks -alias soundferry -keyalg RSA -keysize 4096 -validity 10000`, then add these repository secrets: `ANDROID_KEYSTORE_BASE64` (`base64 -w0 release.jks`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Keep a copy of the key somewhere safe.
 
