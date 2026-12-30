@@ -31,7 +31,7 @@ use str0m::{Candidate, Event, Input, Output, Rtc, RtcConfig};
 /// ICE user name. Not a secret; it only tells our packets from stray ones.
 const UFRAG: &str = "soundferry";
 const MAX_CLIENTS: usize = 8;
-const PAGE: &str = "https://mleczakm.github.io/aplikacje/soundferry/app/";
+
 
 impl WebIdentity {
     pub fn generate() -> Option<Self> {
@@ -41,9 +41,9 @@ impl WebIdentity {
     }
 
     /// What the QR code holds. The part after `#` never leaves the browser.
-    pub fn link(&self, ip: IpAddr, port: u16) -> String {
+    pub fn link(&self, page: &str, ip: IpAddr, port: u16) -> String {
         let print: String = sha2::Sha256::digest(&self.cert).iter().map(|b| format!("{b:02x}")).collect();
-        format!("{PAGE}#{ip}:{port},{print},{}", self.token)
+        format!("{page}#{ip}:{port},{print},{}", self.token)
     }
 }
 

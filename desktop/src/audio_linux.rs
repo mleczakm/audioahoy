@@ -12,9 +12,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 
-const SPEAKER: &str = "soundferry_speaker";
-const MIC_SINK: &str = "soundferry_mic_sink";
-const MIC: &str = "soundferry_mic";
+const SPEAKER: &str = concat!(env!("BRAND_SLUG"), "_speaker");
+const MIC_SINK: &str = concat!(env!("BRAND_SLUG"), "_mic_sink");
+const MIC: &str = concat!(env!("BRAND_SLUG"), "_mic");
 
 pub struct Backend {
     speaker: Mutex<Weak<SilentSpeaker>>,
@@ -22,7 +22,7 @@ pub struct Backend {
 }
 
 fn connect() -> Result<Client> {
-    Client::from_env(c"SoundFerry").context("no PipeWire or PulseAudio server is running")
+    Client::from_env(std::ffi::CStr::from_bytes_with_nul(concat!(env!("BRAND_NAME"), "\0").as_bytes()).unwrap()).context("no PipeWire or PulseAudio server is running")
 }
 
 fn pactl(args: &[&str]) -> Result<String> {
@@ -48,7 +48,7 @@ impl Drop for Modules {
         // After a sound server restart these numbers may belong to other
         // modules, so check that each one is still ours.
         let list = pactl(&["list", "short", "modules"]).unwrap_or_default();
-        let ours = |id: &str| list.lines().any(|l| l.split_whitespace().next() == Some(id) && l.contains("soundferry_"));
+        let ours = |id: &str| list.lines().any(|l| l.split_whitespace().next() == Some(id) && l.contains(concat!(env!("BRAND_SLUG"), "_")));
         for id in self.0.iter().rev().filter(|id| ours(id)) {
             let _ = pactl(&["unload-module", id]);
         }
@@ -67,7 +67,7 @@ impl SilentSpeaker {
         let previous = pactl(&["get-default-sink"])?;
         let mut m = Modules(vec![]);
         m.load(&["module-null-sink", &format!("sink_name={SPEAKER}"), "rate=48000", "channels=2", "format=float32le",
-            "sink_properties=device.description=SoundFerry"])?;
+            concat!("sink_properties=device.description=", env!("BRAND_NAME"))])?;
         pactl(&["set-default-sink", SPEAKER])?;
         Ok(Self { previous, _modules: m })
     }
@@ -88,7 +88,7 @@ fn another_copy_running() -> bool {
         let pid = e.file_name();
         pid.to_string_lossy().starts_with(|c: char| c.is_ascii_digit())
             && *pid != *me
-            && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "soundferry")
+            && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == env!("BRAND_SLUG"))
     })
 }
 
@@ -97,7 +97,7 @@ impl Backend {
         // Clean up after a crash, unless the devices belong to another copy
         // that is still running.
         if let (false, Ok(list)) = (another_copy_running(), pactl(&["list", "short", "modules"])) {
-            for l in list.lines().filter(|l| l.contains("soundferry_")).collect::<Vec<_>>().into_iter().rev() {
+            for l in list.lines().filter(|l| l.contains(concat!(env!("BRAND_SLUG"), "_"))).collect::<Vec<_>>().into_iter().rev() {
                 if let Some(id) = l.split_whitespace().next() {
                     let _ = pactl(&["unload-module", id]);
                 }
@@ -123,9 +123,9 @@ impl Backend {
             *mic = None;
             let mut m = Modules(vec![]);
             m.load(&["module-null-sink", &format!("sink_name={MIC_SINK}"), "rate=48000", "channels=2", "format=float32le",
-                "sink_properties=device.description=SoundFerry-Input"])?;
+                concat!("sink_properties=device.description=", env!("BRAND_NAME"), "-Input")])?;
             m.load(&["module-remap-source", &format!("master={MIC_SINK}.monitor"), &format!("source_name={MIC}"),
-                "source_properties=device.description=SoundFerry-Microphone"])?;
+                concat!("source_properties=device.description=", env!("BRAND_NAME"), "-Microphone")])?;
             *mic = Some(m);
         }
         Ok(())
@@ -270,15 +270,15 @@ impl AudioBackend for Backend {
 
     fn capture_sources(&self) -> Vec<(CaptureSource, String)> {
         let mut v = vec![
-            (CaptureSource::System, "Everything this computer plays".to_string()),
-            (CaptureSource::SystemSilent, "Everything, and mute this computer".to_string()),
-            (CaptureSource::Microphone, "Default microphone".to_string()),
+            (CaptureSource::System, crate::tr("Everything this computer plays", "Dźwięk systemowy").to_string()),
+            (CaptureSource::SystemSilent, crate::tr("Everything, and mute this computer", "Dźwięk systemowy z wyciszeniem komputera").to_string()),
+            (CaptureSource::Microphone, crate::tr("Default microphone", "Domyślny mikrofon").to_string()),
         ];
         if let Ok(l) = connect().and_then(|c| Ok(block_on(c.list_sources())?)) {
             v.extend(l.into_iter().filter_map(|s| {
                 let id = s.name.to_string_lossy().into_owned();
                 let label = s.description.map_or(id.clone(), |d| d.to_string_lossy().into_owned());
-                (!id.starts_with("soundferry_")).then(|| (CaptureSource::Device(id), label))
+                (!id.starts_with(concat!(env!("BRAND_SLUG"), "_"))).then(|| (CaptureSource::Device(id), label))
             }));
         }
         v
@@ -286,14 +286,14 @@ impl AudioBackend for Backend {
 
     fn playback_targets(&self) -> Vec<(PlaybackTarget, String)> {
         let mut v = vec![
-            (PlaybackTarget::Default, "Default speakers".to_string()),
-            (PlaybackTarget::VirtualMic, "Virtual microphone for other apps".to_string()),
+            (PlaybackTarget::Default, crate::tr("Default speakers", "Domyślne głośniki").to_string()),
+            (PlaybackTarget::VirtualMic, crate::tr("Virtual microphone for other apps", "Wirtualny mikrofon dla aplikacji").to_string()),
         ];
         if let Ok(l) = connect().and_then(|c| Ok(block_on(c.list_sinks())?)) {
             v.extend(l.into_iter().filter_map(|s| {
                 let id = s.name.to_string_lossy().into_owned();
                 let label = s.description.map_or(id.clone(), |d| d.to_string_lossy().into_owned());
-                (!id.starts_with("soundferry_")).then(|| (PlaybackTarget::Device(id), label))
+                (!id.starts_with(concat!(env!("BRAND_SLUG"), "_"))).then(|| (PlaybackTarget::Device(id), label))
             }));
         }
         v

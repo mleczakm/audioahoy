@@ -33,12 +33,15 @@ jobs:
     needs: version
     strategy:
       matrix:
+        brand: [audioahoy, grajtam]
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
         # Built on 22.04 so the packages also run on older systems.
         include:
           - { os: ubuntu-22.04, nfpm: x86_64, sha: a80d5f724ed70b192ffa8a2bde469c013cef559c8afa3441eb51dd9a918beb6b }
           - { os: ubuntu-22.04-arm, nfpm: arm64, sha: cfafa3bee852c45a52f2ebbfb063d715235f934d082dc64301a1b9957f3a4032 }
     runs-on: ${{ matrix.os }}
     env:
+      BRAND: ${{ matrix.brand }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +54,7 @@ jobs:
       - run: packaging/linux/build.sh
       - name: Install each package on the systems it is for
         run: |
-          try() { echo "::group::$1"; docker run --rm -v "$PWD/dist:/d:ro" "$1" sh -ec "$2 && soundferry --version && pactl --version"; echo "::endgroup::"; }
+          try() { echo "::group::$1"; docker run --rm -v "$PWD/dist:/d:ro" "$1" sh -ec "$2 && $BRAND --version && pactl --version"; echo "::endgroup::"; }
           for i in debian:12 ubuntu:22.04 ubuntu:24.04; do
             try $i 'apt-get update -qq && apt-get install -y -qq /d/*.deb >/dev/null'
           done
@@ -63,13 +66,17 @@ jobs:
             done
           fi
       - uses: actions/upload-artifact@v4
-        with: { name: "${{ matrix.os }}", path: dist/*, if-no-files-found: error }
+        with: { name: "${{ matrix.os }}-${{ matrix.brand }}", path: dist/*, if-no-files-found: error }
 
   windows:
     needs: version
+    strategy:
+      matrix:
+        brand: [audioahoy, grajtam]
     runs-on: windows-2022
     env:
       RUSTFLAGS: -C target-feature=+crt-static # no separate runtime to install
+      BRAND: ${{ matrix.brand }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -78,30 +85,38 @@ jobs:
       - run: choco install innosetup --no-progress -y
       - name: Make the installer and the portable zip
         run: |
-          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" | Select-Object -First 1
-          & $iscc.FullName "/DVersion=$env:VERSION" packaging\windows\soundferry.iss
+          python packaging/render.py
           if ($LASTEXITCODE) { exit 1 }
-          Compress-Archive target\release\soundferry.exe, LICENSE dist\SoundFerry-windows-portable.zip
+          $display = (Get-Content -Raw "brands/$env:BRAND/brand.properties" | ConvertFrom-StringData).name
+          Copy-Item target/release/soundferry.exe "target/release/$env:BRAND.exe"
+          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" | Select-Object -First 1
+          & $iscc.FullName "/DVersion=$env:VERSION" "target/$env:BRAND/app.iss"
+          if ($LASTEXITCODE) { exit 1 }
+          Compress-Archive -Path "target/release/$env:BRAND.exe", "LICENSE" -DestinationPath "dist/$display-windows-portable.zip"
       - name: Does the installed app start?
         shell: bash
         run: |
-          MSYS_NO_PATHCONV=1 ./dist/SoundFerry-windows-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR='C:\sf'
-          /c/sf/soundferry.exe --version | grep "$VERSION"
+          MSYS_NO_PATHCONV=1 ./dist/*-windows-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR='C:\sf'
+          /c/sf/"$BRAND".exe --version | grep "$VERSION"
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: dist/*, if-no-files-found: error }
+        with: { name: "windows-${{ matrix.brand }}", path: dist/*, if-no-files-found: error }
 
   macos:
     needs: version
+    strategy:
+      matrix:
+        brand: [audioahoy, grajtam]
     runs-on: macos-15
     env:
+      BRAND: ${{ matrix.brand }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
       - run: packaging/macos/build.sh
-      - run: dist/dmg/SoundFerry.app/Contents/MacOS/soundferry --version | grep "$VERSION"
+      - run: dist/dmg/*.app/Contents/MacOS/"$BRAND" --version | grep "$VERSION"
       - uses: actions/upload-artifact@v4
-        with: { name: macos, path: dist/*.dmg, if-no-files-found: error }
+        with: { name: "macos-${{ matrix.brand }}", path: dist/*.dmg, if-no-files-found: error }
 
   android:
     needs: version
@@ -127,7 +142,13 @@ jobs:
           fi
       - run: ./gradlew --no-daemon assembleRelease
         working-directory: android
-      - run: mkdir dist && cp android/app/build/outputs/apk/release/app-release.apk dist/SoundFerry-android.apk
+      - name: Collect both signed APKs
+        run: |
+          mkdir dist
+          for brand in audioahoy grajtam; do
+            display=$(sed -n 's/^name=//p' "brands/$brand/brand.properties")
+            cp "android/app/build/outputs/apk/$brand/release/app-$brand-release.apk" "dist/$display-android.apk"
+          done
       - uses: actions/upload-artifact@v4
         with: { name: android, path: dist/*.apk, if-no-files-found: error }
 

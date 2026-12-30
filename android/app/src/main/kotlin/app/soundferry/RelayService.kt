@@ -82,7 +82,7 @@ class RelayService : Service() {
             tied = true
             Native.networkChanged()
         } catch (e: IOException) {
-            Log.w("SoundFerry", "Wi-Fi went away again", e)
+            Log.w(getString(R.string.app_name), "Wi-Fi went away again", e)
         }
     }
 
@@ -93,18 +93,18 @@ class RelayService : Service() {
         super.onCreate()
         settings = Settings(this)
         getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel(CHANNEL, "Connection", NotificationManager.IMPORTANCE_LOW))
+            .createNotificationChannel(NotificationChannel(CHANNEL, tr("Connection", "Połączenie"), NotificationManager.IMPORTANCE_LOW))
         val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         // Low-latency mode only counts while the screen is on; the older mode
         // keeps Wi-Fi awake with the screen off.
         val modes = mutableListOf(WifiManager.WIFI_MODE_FULL_HIGH_PERF)
         if (Build.VERSION.SDK_INT >= 29) modes += WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-        wifi = modes.map { m -> wm.createWifiLock(m, "soundferry$m").apply { acquire() } }
+        wifi = modes.map { m -> wm.createWifiLock(m, "$packageName$m").apply { acquire() } }
         // Without this, phones ignore the broadcasts other devices use to find them.
-        multicast = wm.createMulticastLock("soundferry").apply { acquire() }
+        multicast = wm.createMulticastLock(packageName).apply { acquire() }
         @SuppressLint("WakelockTimeout")
         wake = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "soundferry:relay").apply { setReferenceCounted(false); acquire() }
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:relay").apply { setReferenceCounted(false); acquire() }
         registerReceiver(screenOn, IntentFilter(Intent.ACTION_SCREEN_ON))
         getSystemService(ConnectivityManager::class.java)
             .registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifiWatch, handler)
@@ -139,7 +139,7 @@ class RelayService : Service() {
     }
 
     private fun goForeground(projecting: Boolean) {
-        val n = notification("Ready")
+        val n = notification(tr("Ready", "Gotowe"))
         if (Build.VERSION.SDK_INT < 29) {
             startForeground(ID, n)
             return
@@ -169,10 +169,10 @@ class RelayService : Service() {
             @SuppressLint("WakelockTimeout")
             if (asleep && !settings.hosting) wake?.release() else wake?.acquire()
             val text = when {
-                link == "Reconnecting" -> "Connection lost. Trying again..."
-                n == 1 -> "Connected to ${sessions!!.getJSONObject(0).optString("peer")}"
-                n > 1 -> "Connected to $n devices"
-                else -> "Ready for other devices to connect"
+                link == "Reconnecting" -> tr("Connection lost. Trying again...", "Utracono połączenie. Ponawiam próbę…")
+                n == 1 -> tr("Connected to ", "Połączono z ") + sessions!!.getJSONObject(0).optString("peer")
+                n > 1 -> tr("Connected to $n devices", "Połączone urządzenia: $n")
+                else -> tr("Ready for other devices to connect", "Gotowy do połączenia z innymi urządzeniami")
             }
             if (text != shownText) {
                 shownText = text
@@ -187,11 +187,11 @@ class RelayService : Service() {
         val stop = PendingIntent.getService(this, 1, Intent(this, RelayService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("SoundFerry")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+            .addAction(Notification.Action.Builder(null, tr("Stop", "Zatrzymaj"), stop).build())
             .build()
     }
 
@@ -264,7 +264,7 @@ class RelayService : Service() {
     companion object {
         private const val CHANNEL = "relay"
         private const val ID = 1
-        private const val STOP = "app.soundferry.STOP"
+        private val STOP = BuildConfig.APPLICATION_ID + ".STOP"
         private const val CONSENT = "consent"
 
         /** True while Android lets us record other apps. */

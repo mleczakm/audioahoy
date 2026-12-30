@@ -116,7 +116,7 @@ impl AudioBackend for Backend {
         }
         let stream = dev.build_input_stream(sc, run, on_error(lost.clone()), None)
             .context(if MAC {
-                "macOS refused; allow SoundFerry under System Settings > Privacy & Security (system sound needs macOS 14.6 or newer)"
+                concat!("macOS refused; allow ", env!("BRAND_NAME"), " under System Settings > Privacy & Security (system sound needs macOS 14.6 or newer)")
             } else {
                 "Windows refused; for a microphone, check Settings > Privacy & security > Microphone"
             })?;
@@ -156,8 +156,8 @@ impl AudioBackend for Backend {
 
     fn capture_sources(&self) -> Vec<(CaptureSource, String)> {
         let mut v = vec![
-            (CaptureSource::System, "Everything this computer plays".to_string()),
-            (CaptureSource::Microphone, "Default microphone".to_string()),
+            (CaptureSource::System, crate::tr("Everything this computer plays", "Dźwięk systemowy").to_string()),
+            (CaptureSource::Microphone, crate::tr("Default microphone", "Domyślny mikrofon").to_string()),
         ];
         if let Ok(l) = cpal::default_host().input_devices() {
             v.extend(l.filter_map(|d| label(&d)).map(|(id, n)| (CaptureSource::Device(id), n)));
@@ -166,7 +166,7 @@ impl AudioBackend for Backend {
     }
 
     fn playback_targets(&self) -> Vec<(PlaybackTarget, String)> {
-        let mut v = vec![(PlaybackTarget::Default, "Default speakers".to_string())];
+        let mut v = vec![(PlaybackTarget::Default, crate::tr("Default speakers", "Domyślne głośniki").to_string())];
         if let Ok(l) = cpal::default_host().output_devices() {
             v.extend(l.filter_map(|d| label(&d)).map(|(id, n)| {
                 let n = if n.contains(CABLE) { format!("{n} (microphone for other apps)") } else { n };

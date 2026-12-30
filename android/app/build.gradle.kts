@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -9,12 +11,32 @@ android {
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "app.soundferry"
         minSdk = 28
         targetSdk = 35
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("VERSION") ?: "0.1.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+    }
+    // A single Kotlin package and JNI bridge serve every distribution.
+    buildFeatures { buildConfig = true }
+    flavorDimensions += "brand"
+    val brands = rootDir.parentFile.resolve("brands")
+    brands.listFiles()!!.filter { it.resolve("brand.properties").isFile }.sortedBy { it.name }.forEach { dir ->
+        val props = Properties().apply { dir.resolve("brand.properties").inputStream().use { load(it) } }
+        fun prop(key: String) = requireNotNull(props.getProperty(key)) { "Missing $key in $dir" }
+        productFlavors.create(dir.name) {
+            dimension = "brand"
+            applicationId = prop("id")
+            resValue("string", "app_name", prop("name"))
+            resValue("color", "background", "#" + prop("background"))
+            resValue("color", "icon", "#" + prop("tile"))
+            resValue("color", "lamp", "#" + prop("accent"))
+            buildConfigField("boolean", "POLISH", (prop("locale") == "pl").toString())
+            for (key in listOf("background", "card", "field", "muted", "accent")) {
+                buildConfigField("int", key.uppercase(), "0xFF" + prop(key))
+            }
+        }
+        sourceSets.getByName(dir.name).res.srcDir(dir.resolve("res"))
     }
     // Set these four variables (as CI secrets) to sign with your own key.
     // Without them the build uses the debug key.

@@ -40,7 +40,7 @@ impl Default for Settings {
         let name = std::process::Command::new("hostname").output().ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(".local").to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "My computer".into());
+            .unwrap_or_else(|| crate::tr("My computer", "Mój komputer").into());
         Self {
             device_id: new_device_id(),
             known: vec![],
@@ -70,7 +70,7 @@ impl Default for Settings {
 impl Settings {
     fn path() -> Option<PathBuf> {
         if cfg!(windows) {
-            return Some(PathBuf::from(std::env::var_os("APPDATA")?).join("SoundFerry/settings.json"));
+            return Some(PathBuf::from(std::env::var_os("APPDATA")?).join(env!("BRAND_NAME")).join("settings.json"));
         }
         let home = PathBuf::from(std::env::var_os("HOME")?);
         let base = if cfg!(target_os = "macos") {
@@ -78,7 +78,7 @@ impl Settings {
         } else {
             std::env::var_os("XDG_CONFIG_HOME").map_or(home.join(".config"), PathBuf::from)
         };
-        Some(base.join("soundferry/settings.json"))
+        Some(base.join(env!("BRAND_SLUG")).join("settings.json"))
     }
 
     pub fn load() -> Self {

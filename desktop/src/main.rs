@@ -5,6 +5,12 @@
 #[cfg_attr(not(target_os = "linux"), path = "audio_cpal.rs")]
 mod audio;
 mod gui;
+
+const PLAYER: &str = concat!("https://mleczakm.github.io/aplikacje/", env!("BRAND_SLUG"), "/app/");
+
+fn tr(en: &'static str, pl: &'static str) -> &'static str {
+    if env!("BRAND_LOCALE") == "pl" { pl } else { en }
+}
 mod settings;
 
 use anyhow::{bail, Context, Result};
@@ -14,24 +20,24 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
 
-const HELP: &str = "SoundFerry: send sound between your devices over the local network
+const HELP: &str = "{name}: send sound between your devices over the local network
 
-  soundferry                    open the window
-  soundferry host               let other devices connect
+  {cmd}                    open the window
+  {cmd} host               let other devices connect
       --share system|silent|mic|none|DEVICE   what they hear (default: system)
       --play default|mic|none|DEVICE          where their audio goes (default: none)
       --pin CODE                ask for a code (default: none needed)
       --web yes|no              let browsers connect by link (default: yes)
-  soundferry connect ADDRESS
+  {cmd} connect ADDRESS
       --pin CODE                if the other device asks for one
       --listen yes|no           hear the other device (default: yes)
       --output default|mic|DEVICE
       --talk mic|system|silent|DEVICE         send this computer's audio too
       --switch yes|no           if it goes away, move to another source used before
                                 (default: yes)
-      --quality 1-6             see 'soundferry devices' (default: 2)
-  soundferry scan               find devices on this network
-  soundferry devices            list audio devices and quality levels
+      --quality 1-6             see '{cmd} devices' (default: 2)
+  {cmd} scan               find devices on this network
+  {cmd} devices            list audio devices and quality levels
 
   Options for host and connect:
       --latency low|balanced|stable|roaming   (default: balanced)
@@ -74,17 +80,18 @@ fn main() -> Result<()> {
     attach_console();
     let mut args = std::env::args().skip(1);
     let cmd = args.next();
+    let help = || HELP.replace("{name}", env!("BRAND_NAME")).replace("{cmd}", env!("BRAND_SLUG"));
     let backend: Arc<dyn AudioBackend> = match cmd.as_deref() {
         Some("-h" | "--help" | "help") => {
-            println!("{HELP}");
+            println!("{}", help());
             return Ok(());
         }
         Some("--version") => {
-            println!("soundferry {}", env!("CARGO_PKG_VERSION"));
+            println!("{} {}", env!("BRAND_SLUG"), env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         None | Some("host" | "connect" | "scan" | "devices") => Arc::new(audio::Backend::new()),
-        Some(c) => bail!("unknown command '{c}'\n\n{HELP}"),
+        Some(c) => bail!("unknown command '{c}'\n\n{}", help()),
     };
     let Some(cmd) = cmd else {
         return gui::run(backend);
@@ -132,7 +139,7 @@ fn main() -> Result<()> {
             "--web" => s.web_on = v == "yes",
             "--name" => s.name = v,
             "--port" => port = v.parse().context("--port needs a number")?,
-            _ => bail!("unknown option {a}\n\n{HELP}"),
+            _ => bail!("unknown option {a}\n\n{}", help()),
         }
     }
 
@@ -166,7 +173,7 @@ fn main() -> Result<()> {
     if cmd == "host" {
         println!("{} is ready on port {}. {}", s.name, node.port(), if s.code_on { format!("Code: {}", s.pin) } else { "No code needed".into() });
         if let (Some(id), Some(port), Some(ip)) = (s.node_config().web, node.status().web_port, local_ip()) {
-            println!("In a browser: {}", id.link(ip, port));
+            println!("In a browser: {}", id.link(PLAYER, ip, port));
         }
     } else {
         node.connect(s.request())?;

@@ -806,7 +806,7 @@ impl Node {
                         l.retry(now);
                         self.scan();
                     } else {
-                        fatal = Some("No answer. Check that SoundFerry is open there, sharing is on, and both devices are on the same network".to_string());
+                        fatal = Some("No answer. Check that the app is open there, sharing is on, and both devices are on the same network".to_string());
                     }
                 } else if now.duration_since(*sent) > Duration::from_millis(300) {
                     *sent = now;

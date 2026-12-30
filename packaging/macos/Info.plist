@@ -2,18 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>SoundFerry</string>
-    <key>CFBundleDisplayName</key><string>SoundFerry</string>
-    <key>CFBundleIdentifier</key><string>app.soundferry</string>
-    <key>CFBundleExecutable</key><string>soundferry</string>
+    <key>CFBundleName</key><string>@name@</string>
+    <key>CFBundleDisplayName</key><string>@name@</string>
+    <key>CFBundleIdentifier</key><string>@id@</string>
+    <key>CFBundleExecutable</key><string>@slug@</string>
     <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.2</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSAudioCaptureUsageDescription</key><string>SoundFerry sends the sound your Mac plays to the devices you pair.</string>
-    <key>NSMicrophoneUsageDescription</key><string>SoundFerry sends your microphone to the devices you pair, when you choose it.</string>
-    <key>NSLocalNetworkUsageDescription</key><string>SoundFerry finds and connects to your other devices on this network.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>@name@ sends the sound your Mac plays to the devices you pair.</string>
+    <key>NSMicrophoneUsageDescription</key><string>@name@ sends your microphone to the devices you pair, when you choose it.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>@name@ finds and connects to your other devices on this network.</string>
 </dict>
 </plist>

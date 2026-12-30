@@ -1,4 +1,4 @@
-//! SoundFerry core: everything except the OS audio APIs and the user interface.
+//! Shared audio core: everything except the OS audio APIs and the user interface.
 pub mod audio;
 mod audio_io;
 pub mod codec;

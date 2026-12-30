@@ -5,12 +5,8 @@ use soundferry_core::*;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const BG: Color32 = Color32::from_rgb(0x03, 0x19, 0x25);
-const CARD: Color32 = Color32::from_rgb(0x0C, 0x28, 0x36);
-const FIELD: Color32 = Color32::from_rgb(0x19, 0x3A, 0x49);
+include!(concat!(env!("OUT_DIR"), "/palette.rs"));
 const TEXT: Color32 = Color32::from_rgb(0xE8, 0xEE, 0xF1);
-const DIM: Color32 = Color32::from_rgb(0xAD, 0xC5, 0xCD);
-const LAMP: Color32 = Color32::from_rgb(0xFF, 0xB4, 0x4D);
 const BAD: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x7A);
 
 pub fn run(backend: Arc<dyn AudioBackend>) -> Result<()> {
@@ -26,15 +22,15 @@ pub fn run(backend: Arc<dyn AudioBackend>) -> Result<()> {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("SoundFerry")
-            .with_app_id("soundferry")
+            .with_title(env!("BRAND_NAME"))
+            .with_app_id(env!("BRAND_SLUG"))
             .with_inner_size([840.0, 660.0])
             .with_min_inner_size([420.0, 420.0])
-            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../icon.png"))?),
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(concat!("../../brands/", env!("BRAND_SLUG"), "/icon.png")))?),
         ..Default::default()
     };
     let n = node.clone();
-    let r = eframe::run_native("SoundFerry", options, Box::new(move |cc| {
+    let r = eframe::run_native(env!("BRAND_NAME"), options, Box::new(move |cc| {
         style(&cc.egui_ctx);
         Ok(Box::new(App::new(n, set, warning)))
     }));
@@ -90,7 +86,7 @@ struct App {
 
 /// The address other devices should use.
 fn own_address() -> String {
-    local_ip().map_or("no network".into(), |a| a.to_string())
+    local_ip().map_or(crate::tr("no network", "brak sieci").into(), |a| a.to_string())
 }
 
 fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -103,7 +99,7 @@ fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn pick<T: PartialEq + Clone>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, String)]) {
-    let text = options.iter().find(|o| o.0 == *value).map_or("Not connected".to_string(), |o| o.1.clone());
+    let text = options.iter().find(|o| o.0 == *value).map_or(crate::tr("Not connected", "Brak połączenia").to_string(), |o| o.1.clone());
     egui::ComboBox::from_id_salt(id).width(ui.available_width() - 8.0).truncate().selected_text(text).show_ui(ui, |ui| {
         for (v, l) in options {
             ui.selectable_value(value, v.clone(), l);
@@ -141,33 +137,33 @@ impl App {
     }
 
     fn this_computer(&mut self, ui: &mut egui::Ui) {
-        card(ui, "This computer", |ui| {
+        card(ui, crate::tr("This computer", "Ten komputer"), |ui| {
             ui.label(RichText::new(&self.set.name).size(26.0).strong().color(LAMP));
             let port = self.node.port();
             let addr = if port == DEFAULT_PORT { self.ip.clone() } else { format!("{}:{port}", self.ip) };
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Address").color(DIM));
+                ui.label(RichText::new(crate::tr("Address", "Adres")).color(DIM));
                 ui.add(egui::Label::new(addr).selectable(true));
             });
             ui.separator();
-            ui.checkbox(&mut self.set.share_on, "Others can listen to");
+            ui.checkbox(&mut self.set.share_on, crate::tr("Others can listen to", "Udostępniaj dźwięk"));
             ui.add_enabled_ui(self.set.share_on, |ui| pick(ui, "share", &mut self.set.share, &self.sources));
-            ui.checkbox(&mut self.set.accept_on, "Others can send sound here, played on");
+            ui.checkbox(&mut self.set.accept_on, crate::tr("Others can send sound here, played on", "Odbieraj dźwięk na"));
             ui.add_enabled_ui(self.set.accept_on, |ui| pick(ui, "play", &mut self.set.play, &self.targets));
             ui.separator();
-            ui.checkbox(&mut self.set.code_on, "Ask for a code").on_hover_text("Without a code, anyone on this network can connect.");
+            ui.checkbox(&mut self.set.code_on, crate::tr("Ask for a code", "Wymagaj kodu")).on_hover_text(crate::tr("Without a code, anyone on this network can connect.", "Bez kodu każdy w tej sieci może się połączyć."));
             if self.set.code_on {
                 ui.horizontal(|ui| {
                     let p = &self.set.pin;
                     let text = if p.len() == 6 { format!("{} {}", &p[..3], &p[3..]) } else { p.clone() };
                     ui.label(RichText::new(text).size(30.0).strong().color(LAMP).monospace());
-                    if ui.button("New code").on_hover_text("Disconnects everyone").clicked() {
+                    if ui.button(crate::tr("New code", "Nowy kod")).on_hover_text(crate::tr("Disconnects everyone", "Rozłącza wszystkie urządzenia")).clicked() {
                         self.set.pin = new_pin();
                     }
                 });
             }
-            ui.checkbox(&mut self.set.web_on, "Let phones connect from a browser, by QR code");
-            if self.set.web_on && ui.button("Show QR code").clicked() {
+            ui.checkbox(&mut self.set.web_on, crate::tr("Let phones connect from a browser, by QR code", "Zezwól na połączenia przez kod QR w przeglądarce"));
+            if self.set.web_on && ui.button(crate::tr("Show QR code", "Pokaż kod QR")).clicked() {
                 self.show_qr = true;
             }
         });
@@ -175,10 +171,10 @@ impl App {
 
     fn qr_code(&mut self, ui: &mut egui::Ui) {
         let (Some(id), Some(port), Some(ip)) = (&self.set.web, self.node.status().web_port, local_ip()) else {
-            ui.colored_label(BAD, "Join a network first.");
+            ui.colored_label(BAD, crate::tr("Join a network first.", "Najpierw połącz się z siecią."));
             return;
         };
-        let link = id.link(ip, port);
+        let link = id.link(crate::PLAYER, ip, port);
         if self.qr.as_ref().map_or(true, |q| q.0 != link) {
             self.qr = qrcode::QrCode::with_error_correction_level(&link, qrcode::EcLevel::L).ok().map(|q| (link.clone(), q));
         }
@@ -192,29 +188,29 @@ impl App {
             let at = r.min + Vec2::new((i % n + 4) as f32, (i / n + 4) as f32) * cell;
             ui.painter().rect_filled(egui::Rect::from_min_size(at, Vec2::splat(cell)), 0.0, Color32::BLACK);
         }
-        ui.label(RichText::new("Scan it with the phone's camera. Anyone with this code can connect, so treat it like a key.").color(DIM));
+        ui.label(RichText::new(crate::tr("Scan it with the phone's camera. Anyone with this code can connect, so treat it like a key.", "Zeskanuj kod aparatem telefonu. Każdy, kto go ma, może się połączyć. Chroń go jak klucz.")).color(DIM));
         ui.horizontal(|ui| {
-            if ui.button("Done").clicked() {
+            if ui.button(crate::tr("Done", "Gotowe")).clicked() {
                 self.show_qr = false;
             }
-            if ui.button("Copy link").clicked() {
+            if ui.button(crate::tr("Copy link", "Kopiuj link")).clicked() {
                 ui.ctx().copy_text(link);
             }
-            if ui.button("Replace").on_hover_text("Makes a new code. Every browser has to scan it again.").clicked() {
+            if ui.button(crate::tr("Replace", "Zmień kod")).on_hover_text(crate::tr("Makes a new code. Every browser has to scan it again.", "Po zmianie kodu musisz go ponownie zeskanować na każdym urządzeniu.")).clicked() {
                 self.set.web = WebIdentity::generate();
             }
         });
     }
 
     fn other_device(&mut self, ui: &mut egui::Ui, st: &Status) {
-        card(ui, "Connect to another device", |ui| {
+        card(ui, crate::tr("Connect to another device", "Połącz z urządzeniem"), |ui| {
             let busy = !matches!(st.link, LinkState::Idle | LinkState::Failed);
             ui.add_enabled_ui(!busy, |ui| {
                 if st.peers.is_empty() {
-                    ui.label(RichText::new("Looking for devices on this network...").color(DIM));
+                    ui.label(RichText::new(crate::tr("Looking for devices on this network...", "Wyszukiwanie urządzeń w sieci…")).color(DIM));
                 }
                 for p in &st.peers {
-                    let text = format!("{}   {}{}", p.name, p.addr.trim_end_matches(":48800"), if p.needs_code { "   (code)" } else { "" });
+                    let text = format!("{}   {}{}", p.name, p.addr.trim_end_matches(":48800"), if p.needs_code { crate::tr("   (code)", "   (kod)") } else { "" });
                     if ui.selectable_label(self.set.addr == p.addr, text).clicked() {
                         self.set.addr = p.addr.clone();
                         if !p.needs_code {
@@ -224,35 +220,35 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     let w = ui.available_width();
-                    ui.add(egui::TextEdit::singleline(&mut self.set.addr).hint_text("Address").margin(Vec2::new(10.0, 7.0)).desired_width(w * 0.6));
-                    ui.add(egui::TextEdit::singleline(&mut self.set.addr_pin).hint_text("Code").margin(Vec2::new(10.0, 7.0)).desired_width(w * 0.25));
+                    ui.add(egui::TextEdit::singleline(&mut self.set.addr).hint_text(crate::tr("Address", "Adres")).margin(Vec2::new(10.0, 7.0)).desired_width(w * 0.6));
+                    ui.add(egui::TextEdit::singleline(&mut self.set.addr_pin).hint_text(crate::tr("Code", "Kod")).margin(Vec2::new(10.0, 7.0)).desired_width(w * 0.25));
                 });
-                ui.checkbox(&mut self.set.listen, "Listen to it on");
+                ui.checkbox(&mut self.set.listen, crate::tr("Listen to it on", "Odtwarzaj na"));
                 ui.add_enabled_ui(self.set.listen, |ui| pick(ui, "output", &mut self.set.output, &self.targets));
-                ui.checkbox(&mut self.set.talk, "Send it sound from");
+                ui.checkbox(&mut self.set.talk, crate::tr("Send it sound from", "Wysyłaj dźwięk z"));
                 ui.add_enabled_ui(self.set.talk, |ui| pick(ui, "talk", &mut self.set.talk_source, &self.sources));
                 let q: Vec<_> = PRESETS.iter().enumerate().map(|(i, p)| (i, p.label.to_string())).collect();
-                ui.checkbox(&mut self.set.auto_switch, "If it goes away, switch to another one I've used");
-                ui.label(RichText::new("Quality").color(DIM));
+                ui.checkbox(&mut self.set.auto_switch, crate::tr("If it goes away, switch to another one I've used", "Po utracie połączenia wybierz inne znane urządzenie"));
+                ui.label(RichText::new(crate::tr("Quality", "Jakość")).color(DIM));
                 pick(ui, "quality", &mut self.set.quality, &q);
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if busy {
-                    if ui.button("Disconnect").clicked() {
+                    if ui.button(crate::tr("Disconnect", "Rozłącz")).clicked() {
                         self.node.disconnect();
                     }
                 } else {
                     let ready = !self.set.addr.trim().is_empty() && (self.set.listen || self.set.talk);
-                    let b = egui::Button::new(RichText::new("Connect").strong().color(BG)).fill(LAMP);
+                    let b = egui::Button::new(RichText::new(crate::tr("Connect", "Połącz")).strong().color(BG)).fill(LAMP);
                     if ui.add_enabled(ready, b).clicked() {
                         self.error = self.node.connect(self.set.request()).err().map(|e| format!("{e:#}"));
                     }
                 }
                 let t = match st.link {
-                    LinkState::Connecting => "Connecting...",
-                    LinkState::Connected => "Connected",
-                    LinkState::Reconnecting => "Connection lost. Trying again...",
+                    LinkState::Connecting => crate::tr("Connecting...", "Łączenie…"),
+                    LinkState::Connected => crate::tr("Connected", "Połączono"),
+                    LinkState::Reconnecting => crate::tr("Connection lost. Trying again...", "Utracono połączenie. Ponawiam próbę…"),
                     _ => "",
                 };
                 ui.label(RichText::new(t).color(DIM));
@@ -264,39 +260,39 @@ impl App {
     }
 
     fn live(&mut self, ui: &mut egui::Ui, st: &Status) {
-        card(ui, "Sound", |ui| {
+        card(ui, crate::tr("Sound", "Dźwięk"), |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Delay").color(DIM));
+                ui.label(RichText::new(crate::tr("Delay", "Opóźnienie")).color(DIM));
                 for (m, l, tip) in [
-                    (LatencyMode::Low, "Low", "For video, games and calls. Needs good Wi-Fi or a cable."),
-                    (LatencyMode::Balanced, "Balanced", "For everyday listening."),
-                    (LatencyMode::Stable, "Stable", "For music on weak Wi-Fi."),
-                    (LatencyMode::Roaming, "Roaming", "For music while you walk between mesh points. Sound is 3 seconds behind."),
+                    (LatencyMode::Low, crate::tr("Low", "Niskie"), crate::tr("For video, games and calls. Needs good Wi-Fi or a cable.", "Filmy, gry i rozmowy. Wymaga dobrego Wi-Fi lub kabla.")),
+                    (LatencyMode::Balanced, crate::tr("Balanced", "Średnie"), crate::tr("For everyday listening.", "Do codziennego słuchania.")),
+                    (LatencyMode::Stable, crate::tr("Stable", "Stabilne"), crate::tr("For music on weak Wi-Fi.", "Do muzyki przy słabym Wi-Fi.")),
+                    (LatencyMode::Roaming, "Roaming", crate::tr("For music while you walk between mesh points. Sound is 3 seconds behind.", "Przy przełączaniu między punktami Wi-Fi. Opóźnienie wynosi 3 sekundy.")),
                 ] {
                     ui.selectable_value(&mut self.set.latency, m, l).on_hover_text(tip);
                 }
                 ui.add_space(12.0);
-                ui.label(RichText::new("Volume").color(DIM));
+                ui.label(RichText::new(crate::tr("Volume", "Głośność")).color(DIM));
                 if ui.add(egui::Slider::new(&mut self.set.volume, 0.0..=1.0).show_value(false)).changed() {
                     self.node.set_volume(self.set.volume);
                 }
             });
             if st.sessions.is_empty() {
-                ui.label(RichText::new("Nothing is connected yet.").color(DIM));
+                ui.label(RichText::new(crate::tr("Nothing is connected yet.", "Brak połączonych urządzeń.")).color(DIM));
             }
             for s in &st.sessions {
                 ui.separator();
                 ui.label(RichText::new(if s.peer.is_empty() { &s.address } else { &s.peer }).strong());
                 if let (Some(c), Some(p)) = (&s.receiving, &s.player) {
-                    let mut t = format!("Receiving {}, {:.0} ms delay", describe(c), p.buffer_ms + s.rtt_ms / 2.0);
+                    let mut t = format!("{} {}, {} {:.0} ms", crate::tr("Receiving", "Odbiór"), describe(c), crate::tr("delay", "opóźnienie"), p.buffer_ms + s.rtt_ms / 2.0);
                     if p.lost > 0 {
-                        t += &format!(", {} of {} packets lost", p.lost, p.packets + p.lost);
+                        t += &format!(", {} {}/{}", crate::tr("packets lost", "utracone pakiety"), p.lost, p.packets + p.lost);
                     }
                     ui.label(RichText::new(t).color(DIM));
                     meter(ui, p.peak[0].max(p.peak[1]));
                 }
                 if let (Some(c), true) = (&s.sending, s.live) {
-                    ui.label(RichText::new(format!("Sending {}", describe(c))).color(DIM));
+                    ui.label(RichText::new(format!("{} {}", crate::tr("Sending", "Wysyłanie"), describe(c))).color(DIM));
                     meter(ui, s.send_peak);
                 }
                 if let Some(e) = &s.error {
@@ -324,7 +320,7 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(e) = self.error.clone() {
                     ui.horizontal(|ui| {
-                        if ui.button("Dismiss").clicked() {
+                        if ui.button(crate::tr("Dismiss", "Zamknij")).clicked() {
                             self.error = None;
                         }
                         ui.colored_label(BAD, e);
@@ -346,7 +342,7 @@ impl eframe::App for App {
             let shade = egui::Modal::new(egui::Id::unique("qr")).show(ui.ctx(), |ui| {
                 ui.set_width(380.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("Listen on a phone, without an app").heading().strong());
+                    ui.label(RichText::new(crate::tr("Listen on a phone, without an app", "Słuchaj na telefonie bez aplikacji")).heading().strong());
                     self.qr_code(ui);
                 });
             });
