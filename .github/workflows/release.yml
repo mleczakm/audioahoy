@@ -12,178 +12,73 @@ permissions:
   contents: read
 
 jobs:
-  version:
-    runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.v.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-      - id: v
-        run: |
-          v="${RELEASE_TAG#v}"
-          have=$(sed -n '/^\[workspace.package\]/,/^\[profile/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          if [ "$v" != "$have" ]; then
-            echo "::error::Tag is $v but Cargo.toml says $have. Update Cargo.toml first."
-            exit 1
-          fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-      - run: rustup update stable && rustup default stable
-      - run: cargo test --release --locked -p soundferry-core
-
-  linux:
-    needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        brand: [audioahoy, grajtam]
-        os: [ubuntu-22.04, ubuntu-22.04-arm]
-        # Built on 22.04 so the packages also run on older systems.
-        include:
-          - { os: ubuntu-22.04, nfpm: x86_64, sha: a80d5f724ed70b192ffa8a2bde469c013cef559c8afa3441eb51dd9a918beb6b }
-          - { os: ubuntu-22.04-arm, nfpm: arm64, sha: cfafa3bee852c45a52f2ebbfb063d715235f934d082dc64301a1b9957f3a4032 }
-    runs-on: ${{ matrix.os }}
-    env:
-      BRAND: ${{ matrix.brand }}
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-      - run: rustup update stable && rustup default stable
-      - name: Install nfpm
-        run: |
-          curl -sfL -o nfpm.tgz "https://github.com/goreleaser/nfpm/releases/download/v2.43.0/nfpm_2.43.0_Linux_${{ matrix.nfpm }}.tar.gz"
-          echo "${{ matrix.sha }}  nfpm.tgz" | sha256sum -c
-          sudo tar -C /usr/local/bin -xzf nfpm.tgz nfpm && rm nfpm.tgz
-      - run: packaging/linux/build.sh
-      - name: Install each package on the systems it is for
-        run: |
-          try() { echo "::group::$1"; docker run --rm -v "$PWD/dist:/d:ro" "$1" sh -ec "$2 && $BRAND --version && pactl --version"; echo "::endgroup::"; }
-          for i in debian:12 ubuntu:22.04 ubuntu:24.04; do
-            try $i 'apt-get update -qq && apt-get install -y -qq /d/*.deb >/dev/null'
-          done
-          try fedora:latest 'dnf install -y -q /d/*.rpm'
-          try opensuse/tumbleweed 'zypper -n --no-gpg-checks install /d/*.rpm >/dev/null'
-          if [ "$(uname -m)" = x86_64 ]; then
-            for i in archlinux:latest manjarolinux/base; do
-              try $i 'pacman -Syu --noconfirm >/dev/null && pacman -U --noconfirm /d/*.pkg.tar.zst'
-            done
-          fi
-      - uses: actions/upload-artifact@v4
-        with: { name: "${{ matrix.os }}-${{ matrix.brand }}", path: dist/*, if-no-files-found: error }
-
-  windows:
-    needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        brand: [audioahoy, grajtam]
-    runs-on: windows-2022
-    env:
-      RUSTFLAGS: -C target-feature=+crt-static # no separate runtime to install
-      BRAND: ${{ matrix.brand }}
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-      - run: rustup update stable; rustup default stable
-      - run: cargo build --release --locked -p soundferry
-      - run: choco install innosetup --no-progress -y
-      - name: Make the installer and the portable zip
-        run: |
-          python packaging/render.py
-          if ($LASTEXITCODE) { exit 1 }
-          $display = (Get-Content -Raw "brands/$env:BRAND/brand.properties" | ConvertFrom-StringData).name
-          Copy-Item target/release/soundferry.exe "target/release/$env:BRAND.exe"
-          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" | Select-Object -First 1
-          & $iscc.FullName "/DVersion=$env:VERSION" "target/$env:BRAND/app.iss"
-          if ($LASTEXITCODE) { exit 1 }
-          Compress-Archive -Path "target/release/$env:BRAND.exe", "LICENSE" -DestinationPath "dist/$display-windows-portable.zip"
-      - name: Does the installed app start?
-        shell: bash
-        run: |
-          MSYS_NO_PATHCONV=1 ./dist/*-windows-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR='C:\sf'
-          /c/sf/"$BRAND".exe --version | grep "$VERSION"
-      - uses: actions/upload-artifact@v4
-        with: { name: "windows-${{ matrix.brand }}", path: dist/*, if-no-files-found: error }
-
   macos:
-    needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        brand: [audioahoy, grajtam]
-    runs-on: macos-15
+    runs-on: macos-26
     env:
-      BRAND: ${{ matrix.brand }}
-      VERSION: ${{ needs.version.outputs.version }}
+      VERSION: 0.1.0
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_SHA }}
       - run: rustup update stable && rustup default stable
-      - run: packaging/macos/build.sh
-      - run: dist/dmg/*.app/Contents/MacOS/"$BRAND" --version | grep "$VERSION"
-      - uses: actions/upload-artifact@v4
-        with: { name: "macos-${{ matrix.brand }}", path: dist/*.dmg, if-no-files-found: error }
-
-  android:
-    outputs:
-      signing: ${{ steps.signing.outputs.mode }}
-    needs: version
-    runs-on: ubuntu-24.04
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-      VERSION_CODE: ${{ github.run_number }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-      - uses: ./.github/actions/android-setup
-      - name: Load signing key
-        id: signing
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      - name: Build universal images and run each app
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "mode=release" >> "$GITHUB_OUTPUT"
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-          else
-            echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "::warning::No signing key set. Each APK gets a new debug key, so updates need an uninstall first. See the README."
-          fi
-      - run: ./gradlew --no-daemon assembleRelease
-        working-directory: android
-      - name: Collect both signed APKs
-        run: |
-          mkdir dist
-          for brand in audioahoy grajtam; do
-            display=$(sed -n 's/^name=//p' "brands/$brand/brand.properties")
-            cp "android/app/build/outputs/apk/$brand/release/app-$brand-release.apk" "dist/$display-android.apk"
+          set -euo pipefail
+          for BRAND in audioahoy grajtam; do
+            export BRAND
+            packaging/macos/build.sh
+            dist/dmg/*.app/Contents/MacOS/"$BRAND" --version | grep "$BRAND $VERSION"
           done
       - uses: actions/upload-artifact@v4
-        with: { name: android, path: dist/*.apk, if-no-files-found: error }
+        with: { name: macos, path: dist/*.dmg, if-no-files-found: error }
 
   publish:
-    needs: [linux, windows, macos, android]
+    needs: macos
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52812736426
+          path: dist
+          merge-multiple: true
+      - name: Verify the 22 previously tested files from the same commit
+        run: |
+          cd dist
+          sha256sum --check <<'HASHES'
+          f34fe6cde91d29847d4ebe3b801ef75dda08ed700bb988d673d6eb8275271b40  GrajTam-windows-portable.zip
+          40a3b05c0e1e55332ed1e1465666b4fe441b5fc5647a9b4b5e4ba9d94d35f2e5  GrajTam-windows-setup.exe
+          4e7620c77c835cb292cfade3f622087d9a6615c54aeb389b4e79d30e735fff22  GrajTam-linux-x86_64.tar.gz
+          a9d6d95f784096d26f21476afbf8a473351449c85a34d8402458f761ba6735be  grajtam-0.1.0-1-x86_64.pkg.tar.zst
+          9150a9be8d75aec0f0435f2be00a24746d0613f95a4d84df86e530d473686cd1  grajtam-0.1.0-1.x86_64.rpm
+          112d541ce43239cb6a0bf2c4d37cdd55628cae8117e58f93d4ec899885fa3a6a  grajtam_0.1.0-1_amd64.deb
+          9fa6bc135043cff14228f6b77f734a3e2842e1a449dc99d2ca21dac48d0d2355  AudioAhoy-windows-portable.zip
+          e1eccd66e3525ea390fb41f3431808ab5d6080232f22c67c0e00128e9d3ccd15  AudioAhoy-windows-setup.exe
+          955bd0a30e3ee574cf5d4230ddc5a1a881157521d822be1d160f9dc50a926246  AudioAhoy-linux-aarch64.tar.gz
+          a3395cd62d50f09053798d057bf5f8edea499724b43e1f8d8f5247d98f3a5691  audioahoy-0.1.0-1-aarch64.pkg.tar.zst
+          5bc33ca68e187c92e45a3c85d91067eab6729d5584ee2e80227cc27eace1a3b8  audioahoy-0.1.0-1.aarch64.rpm
+          5eb22057825dceb1be965272e9a198015de1113e25c315d5a47a33d9308b743d  audioahoy_0.1.0-1_arm64.deb
+          0d2af354cee0bdf2b71e0304f778b8a1be176d1beaaefd9ae2aff3a38c085723  GrajTam-linux-aarch64.tar.gz
+          29da91280281f5637ed999a8f375cc21a1c27e261b6652c2c6aad1c325acc78c  grajtam-0.1.0-1.aarch64.rpm
+          53f82cecf8bef9b91f8ce9ca0af65d443fa6ea3630f5178fc16bd1a0731c4a5d  grajtam_0.1.0-1_arm64.deb
+          b130e60da46e6fc2ca06a70835a85e26d862b14938a8693b541176c10a24e3b3  grajtam-0.1.0-1-aarch64.pkg.tar.zst
+          949cbc5e20e2b6fc422966e08dd6f920f1168990eecc44f5588d7539021fd928  AudioAhoy-linux-x86_64.tar.gz
+          f905a714a1c67cb6fff035442c88cbf5bf58ba522b88dc75f91a2a2f0b658273  audioahoy-0.1.0-1-x86_64.pkg.tar.zst
+          8039a171d535e56e7ada84f5abfebd8de803d508c12129ed8b546258c271f294  audioahoy-0.1.0-1.x86_64.rpm
+          3a6a0f42a84a3d55b00b8409d8ebacd1d222f8eb1234ce478f37607d00ba38ef  audioahoy_0.1.0-1_amd64.deb
+          dfd409d8ff2cfd408114bd2cb0bacdf3d02f3ea518715646cfb93bdcb8bb2ad6  AudioAhoy-android.apk
+          0f2d3fbdc9d2d2e434559633fa13b326867ab7e73ebcba2f9c2326b8f56bb664  GrajTam-android.apk
+          HASHES
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
       - name: Check all packages and publish both editions
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          SIGNING: ${{ needs.android.outputs.signing }}
+          SIGNING: debug
         run: |
           set -euo pipefail
           cd dist
