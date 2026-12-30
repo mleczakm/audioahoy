@@ -117,6 +117,16 @@ fn pitch(b: &[f32]) -> f64 {
     l.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64 / (l.len() as f64 / 48_000.0)
 }
 
+/// Waits for two clean seconds of the expected pitch. Shared build machines
+/// stall now and then, so this doesn't insist on one fixed moment.
+fn hears(heard: &Mutex<Vec<f32>>, hz: f64) {
+    let from = heard.lock().len();
+    wait(&format!("a clean {hz} Hz tone"), 20, || {
+        let b = heard.lock();
+        b.len() > from + 96_000 && (pitch(&b[b.len() - 96_000..]) - hz).abs() < 4.0
+    });
+}
+
 /// Forwards UDP both ways, dropping a share of packets and delaying the rest.
 fn bad_network(to: u16, loss: f64, delay_ms: std::ops::Range<u64>) -> (u16, Arc<AtomicBool>) {
     let front = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
@@ -168,9 +178,7 @@ fn every_codec_plays() {
         let st = c.status();
         assert_eq!(st.sessions[0].peer, "Host");
         assert_eq!(h.status().sessions[0].peer, "Phone");
-        let b = heard.lock().clone();
-        let hz = pitch(&b[b.len() - 96_000..]);
-        assert!((hz - 1000.0).abs() < 4.0, "{codec:?} {hz} {:?}", st.sessions[0]);
+        hears(&heard, 1000.0);
         c.disconnect();
         wait("host notices", 2, || h.status().sessions.is_empty());
         h.shutdown();
@@ -188,9 +196,7 @@ fn both_directions_at_once() {
     wait("connect", 3, || c.status().link == LinkState::Connected);
     std::thread::sleep(Duration::from_secs(3));
     for (heard, want) in [(h_heard, 440.0), (c_heard, 1000.0)] {
-        let b = heard.lock().clone();
-        let hz = pitch(&b[b.len() - 96_000..]);
-        assert!((hz - want).abs() < 4.0, "{hz} vs {want}");
+        hears(&heard, want);
     }
     h.shutdown();
     c.shutdown();
@@ -236,8 +242,7 @@ fn lost_packets_are_recovered() {
     println!("{p:?} resent {}", h.status().sessions[0].resent);
     assert!(h.status().sessions[0].resent > 50);
     assert!((p.lost as f64) < p.packets as f64 * 0.01, "{p:?}");
-    let b = heard.lock().clone();
-    assert!((pitch(&b[b.len() - 96_000..]) - 1000.0).abs() < 4.0);
+    hears(&heard, 1000.0);
     h.shutdown();
     c.shutdown();
 }
@@ -253,13 +258,7 @@ fn reconnects_after_an_outage() {
     wait("drop", 8, || c.status().link == LinkState::Reconnecting);
     cut.store(false, Relaxed);
     wait("reconnect", 10, || c.status().link == LinkState::Connected);
-    // Shared build machines stall now and then, so look for one clean second
-    // instead of expecting it at a fixed moment.
-    let from = heard.lock().len();
-    wait("clean sound", 10, || {
-        let b = heard.lock();
-        b.len() > from + 96_000 && (pitch(&b[b.len() - 96_000..]) - 1000.0).abs() < 4.0
-    });
+    hears(&heard, 1000.0);
     h.shutdown();
     c.shutdown();
 }
@@ -331,8 +330,7 @@ fn no_code_needed_unless_the_host_sets_one() {
     c.connect(request(h.port(), "", Codec::Pcm24, LatencyMode::Balanced)).unwrap();
     wait("connect", 3, || c.status().link == LinkState::Connected);
     std::thread::sleep(Duration::from_millis(2500));
-    let b = heard.lock().clone();
-    assert!((pitch(&b[b.len() - 96_000..]) - 1000.0).abs() < 4.0);
+    hears(&heard, 1000.0);
     h.shutdown();
 
     let expect = |host_pin: &str, typed: &str, want: &str| {

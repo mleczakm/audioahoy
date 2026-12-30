@@ -11,18 +11,21 @@ Listen to your laptop on headphones paired with your phone, or use your phone as
 | Linux (PipeWire or PulseAudio) | Yes, optionally muting the computer | Yes | Yes | Yes, built in |
 | Windows 10+ | Yes, no driver needed | Yes | Yes | With [VB-CABLE](https://vb-audio.com/Cable/) |
 | macOS 14.6+ | Yes, no driver needed | Yes | Yes | With [BlackHole](https://existential.audio/blackhole/) |
+| Any browser, including iPhone | No | Yes | Yes | No |
 | Android 9+ | Android 10+, if the other app allows it | Yes | Yes | No |
 
 ## Use it
 
-1. Open SoundFerry on both devices. On the one that has the sound, turn on **Others can listen to**. Computers have it on already.
-2. On the other, pick the device from the list, type its six-digit code and press **Connect**.
+1. Open SoundFerry on both devices. On the one that has the sound, turn on **Others can listen to**.
+2. On the other, pick the device from the list and press **Connect**.
+
+**iPhone, or any phone without the app:** on the computer, click **Show QR code** and scan it with the phone's camera. The link opens a [web app](https://mleczakm.github.io/aplikacje/soundferry/app/) that you can add to the home screen. The sound still goes straight from the computer to the phone.
 
 **Phone as a microphone:** on the computer, turn on **Others can send sound here** and pick the virtual microphone (Linux), BlackHole (Mac) or CABLE Input (Windows). On the phone, turn on **Send it this phone's sound**, turn off listening, and connect. Then choose "SoundFerry-Microphone", BlackHole or CABLE Output in your call app.
 
 **Over USB:** turn on USB tethering on the phone and type the computer's address by hand. This gives the lowest and steadiest delay.
 
-If devices don't find each other, type the address. Guest Wi-Fi networks often block devices from talking to each other. The firewall must allow UDP port 48800.
+If devices don't find each other, type the address. Guest Wi-Fi networks often block devices from talking to each other. The firewall must allow UDP port 48800, and 48801 for browsers.
 
 ## Moving around and losing Wi-Fi
 
@@ -45,7 +48,14 @@ There is no refresh button, because SoundFerry does that itself. It reopens the 
 
 ## Security
 
-The code is checked with SPAKE2, so it can't be worked out from recorded traffic, and a device stops answering after ten failed attempts in a minute. Audio and control messages are encrypted with ChaCha20-Poly1305. Device names and addresses are visible on the local network. The code has not had an outside security review, so don't expose the port to the internet.
+SoundFerry is made for networks you trust, such as your home.
+
+- **Nothing is shared until you turn it on.** After that, any device on the local network can connect without a code. Connections from outside it are refused.
+- **On a network you share with others**, turn on **Ask for a code**. The code is checked with SPAKE2, so it can't be worked out from recorded traffic, and a device stops answering after ten failed attempts in a minute.
+- **Audio is always encrypted**, with ChaCha20-Poly1305 between apps and DTLS to browsers. Without a code, encryption between apps protects against someone recording the traffic, but not against someone posing as the other device.
+- **Browsers** need the QR link. It holds a secret token and the computer's certificate fingerprint, so a web page can't connect without it. Treat the link like a key. **Replace** makes a new one.
+
+Device names and addresses are visible on the local network. The code has not had an outside security review, so don't expose the ports to the internet.
 
 ## Install
 
@@ -63,7 +73,7 @@ Check [Releases](https://github.com/mleczakm/soundferry/releases) for packages. 
 
 ```
 soundferry host --share system --play mic
-soundferry connect 192.168.1.20 --pin 123456 --latency low
+soundferry connect 192.168.1.20 --latency low
 soundferry --help
 ```
 
@@ -96,6 +106,6 @@ For Android updates to install over each other, every build needs the same key. 
 
 ## Layout
 
-- `core/`: network protocol, encryption, codecs, jitter buffer, resampler
+- `core/`: network protocol, encryption, codecs, jitter buffer, resampler, and `web.rs` for browsers
 - `desktop/`: window, command line, Linux, Mac and Windows audio
 - `android/`: Kotlin app and `native/`, its Rust audio layer
