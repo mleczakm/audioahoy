@@ -89,7 +89,7 @@ fn node_with_freeze(name: &str, pin: &str, host: bool) -> (Arc<Node>, Arc<Mutex<
         play: host.then_some(PlaybackTarget::Default),
         latency: LatencyMode::Balanced,
     };
-    (Node::start(Arc::new(b), NodeConfig { name: name.into(), pin: pin.into(), host, web: None }, 0).unwrap(), heard, freeze)
+    (Node::start(Arc::new(b), NodeConfig { device_id: new_device_id(), name: name.into(), pin: pin.into(), host, web: None }, 0).unwrap(), heard, freeze)
 }
 
 fn request(port: u16, pin: &str, codec: Codec, mode: LatencyMode) -> ConnectRequest {
@@ -100,6 +100,7 @@ fn request(port: u16, pin: &str, codec: Codec, mode: LatencyMode) -> ConnectRequ
         playback: PlaybackTarget::Default,
         talk: None,
         latency: mode,
+        auto_switch: true,
     }
 }
 

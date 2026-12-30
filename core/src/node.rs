@@ -44,6 +44,9 @@ pub struct HostConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeConfig {
     pub name: String,
+    /// Stays the same for good, so that others recognise this device whatever its
+    /// address. Two computers sharing a docking station can even get the same one.
+    pub device_id: u64,
     /// Code others must enter. Empty lets anyone on the local network connect.
     pub pin: String,
     pub host: HostConfig,
@@ -79,13 +82,28 @@ pub struct ConnectRequest {
     /// Send this device's audio.
     pub talk: Option<(StreamCfg, CaptureSource)>,
     pub latency: LatencyMode,
+    /// If this source goes away, move to another one used before.
+    pub auto_switch: bool,
+}
+
+/// A device this one has connected to before. Only these are switched to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Known {
+    pub id: u64,
+    pub name: String,
+    pub pin: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Peer {
+    pub id: u64,
     pub name: String,
     pub addr: String,
     pub needs_code: bool,
+    /// Whether it lets others listen.
+    pub shares: bool,
+    /// Whether it plays what others send.
+    pub accepts: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -103,6 +121,8 @@ pub struct Status {
     pub message: Option<String>,
     pub sessions: Vec<SessionStatus>,
     pub peers: Vec<Peer>,
+    /// Most recently used first. Save this and hand it to `set_known`.
+    pub known: Vec<Known>,
     pub port: u16,
     /// Port for browsers, if they may connect.
     pub web_port: Option<u16>,
@@ -112,8 +132,6 @@ pub(crate) struct Shared {
     pub socket: UdpSocket,
     pub backend: Arc<dyn AudioBackend>,
     pub config: Mutex<NodeConfig>,
-    /// Tells devices apart on the network. New each time the app starts.
-    pub device_id: u64,
     volume: AtomicU32,
     audio_tx: Mutex<mpsc::Sender<AudioJob>>,
 }
@@ -148,6 +166,15 @@ struct Link {
     /// Who we were connected to, for finding it at a new address.
     device: Option<(u64, String)>,
     failures: u32,
+    /// Since when the source has been out of reach, and whether it said goodbye.
+    lost: Option<(Instant, bool)>,
+    last_scan: Instant,
+    /// Since when another usable source has answered while ours has not.
+    other_heard: Option<Instant>,
+    /// Sources that turned us away, not to be tried again before this time.
+    shunned: HashMap<u64, Instant>,
+    /// We picked this source, not the user.
+    switched: bool,
 }
 
 enum Phase {
@@ -172,6 +199,10 @@ pub struct Node {
     link: Mutex<Option<Link>>,
     failure: Mutex<Option<String>>,
     peers: Mutex<HashMap<u64, (Peer, Instant)>>,
+    known: Mutex<Vec<Known>>,
+    /// Closed connections. If the other side was asleep and missed the goodbye,
+    /// it gets another one when it wakes up and carries on sending.
+    retired: Mutex<std::collections::VecDeque<Arc<Session>>>,
     stopping: Arc<AtomicBool>,
     #[cfg(feature = "web")]
     web: Option<crate::web::WebHost>,
@@ -184,6 +215,18 @@ impl Link {
         self.phase = Phase::Waiting;
         self.next_try = now + Duration::from_secs((self.failures as u64).min(15));
     }
+}
+
+fn remember(known: &mut Vec<Known>, k: Known) {
+    known.retain(|x| x.id != k.id);
+    known.insert(0, k);
+    known.truncate(16);
+}
+
+/// A permanent identity for a new installation. Kept within 53 bits so that it
+/// survives JSON in every language.
+pub fn new_device_id() -> u64 {
+    rand::random::<u64>() >> 11 | 1
 }
 
 /// Private, link-local and carrier-grade NAT addresses, plus this machine.
@@ -221,7 +264,6 @@ impl Node {
             socket,
             backend,
             config: Mutex::new(config),
-            device_id: rand::random(),
             volume: AtomicU32::new(1.0f32.to_bits()),
             audio_tx: Mutex::new(audio_tx),
         });
@@ -235,6 +277,8 @@ impl Node {
             link: Default::default(),
             failure: Default::default(),
             peers: Default::default(),
+            known: Default::default(),
+            retired: Default::default(),
             stopping: stopping.clone(),
             #[cfg(feature = "web")]
             web: crate::web::WebHost::start(shared.clone(), stopping).map_err(|e| eprintln!("browsers can't connect: {e:#}")).ok(),
@@ -249,6 +293,7 @@ impl Node {
                 j();
             }
         }))?;
+        node.announce();
         let host = node.shared.config.lock().host.clone();
         if let Some(p) = &host.play {
             node.shared.backend.prepare_playback(p)?;
@@ -284,10 +329,18 @@ impl Node {
             let hosted: Vec<_> = self.sessions.lock().values().filter(|s| s.is_host).cloned().collect();
             hosted.iter().for_each(|s| s.close());
         }
+        if old.host != new.host {
+            self.announce();
+        }
         if let (true, Some(p)) = (old.host.play != new.host.play, &new.host.play) {
             self.shared.backend.prepare_playback(p)?;
         }
         Ok(())
+    }
+
+    /// Restores the devices used in earlier runs.
+    pub fn set_known(&self, k: Vec<Known>) {
+        *self.known.lock() = k;
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -298,8 +351,30 @@ impl Node {
     pub fn scan(&self) {
         let mut p = vec![T_PROBE];
         p.extend(MAGIC);
-        p.extend(self.shared.device_id.to_be_bytes());
+        p.extend(self.shared.config.lock().device_id.to_be_bytes());
         let _ = self.shared.socket.send_to(&p, (Ipv4Addr::BROADCAST, crate::DEFAULT_PORT));
+    }
+
+    /// What this device tells others about itself, if it offers anything.
+    fn introduction(&self) -> Option<Vec<u8>> {
+        let c = self.shared.config.lock();
+        let (share, play) = (c.host.share.is_some(), c.host.play.is_some());
+        if !share && !play {
+            return None;
+        }
+        let mut r = vec![T_HERE];
+        r.extend(MAGIC);
+        r.extend(c.device_id.to_be_bytes());
+        r.push(!c.pin.is_empty() as u8 | (share as u8) << 1 | (play as u8) << 2);
+        r.extend(c.name.bytes().take(64));
+        Some(r)
+    }
+
+    /// Tells everyone we are here, so that those who lost us need not wait.
+    fn announce(&self) {
+        if let Some(r) = self.introduction() {
+            let _ = self.shared.socket.send_to(&r, (Ipv4Addr::BROADCAST, crate::DEFAULT_PORT));
+        }
     }
 
     /// Connects, replacing any existing outgoing connection.
@@ -309,7 +384,7 @@ impl Node {
         let a = req.addr.trim();
         let addr = if a.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) { a.to_string() } else { format!("{a}:{}", crate::DEFAULT_PORT) };
         let addr = addr.to_socket_addrs().ok().and_then(|mut l| l.find(|a| a.is_ipv4())).context("That address could not be found")?;
-        *self.link.lock() = Some(Link { req, addr, phase: Phase::Waiting, next_try: Instant::now(), ever_connected: false, device: None, failures: 0 });
+        *self.link.lock() = Some(Link { req, addr, phase: Phase::Waiting, next_try: Instant::now(), ever_connected: false, device: None, failures: 0, lost: None, last_scan: Instant::now(), other_heard: None, shunned: HashMap::new(), switched: false });
         Ok(())
     }
 
@@ -342,7 +417,7 @@ impl Node {
         sessions.sort_by(|a, b| a.address.cmp(&b.address));
         let mut peers: Vec<_> = self.peers.lock().values().map(|p| p.0.clone()).collect();
         peers.sort_by(|a, b| (&a.name, &a.addr).cmp(&(&b.name, &b.addr)));
-        Status { link, message, sessions, peers, port: self.port, web_port }
+        Status { link, message, sessions, peers, known: self.known.lock().clone(), port: self.port, web_port }
     }
 
     /// Call when the device joins a network or its address changes, to look for
@@ -351,6 +426,7 @@ impl Node {
         let all: Vec<_> = self.sessions.lock().values().cloned().collect();
         all.iter().for_each(|s| s.search());
         self.scan();
+        self.announce();
         if let Some(l) = self.link.lock().as_mut() {
             l.next_try = Instant::now();
             l.failures = 0;
@@ -398,6 +474,12 @@ impl Node {
             let known = self.sessions.lock().get(&id).cloned();
             match known {
                 Some(s) => drop(s.receive(counter, p, from)),
+                None if self.retired.lock().iter().any(|s| s.id == id) => {
+                    let s = self.retired.lock().iter().find(|s| s.id == id).cloned();
+                    if let Some(s) = s {
+                        s.goodbye_again(counter, p, from);
+                    }
+                }
                 None => self.promote(id, counter, p, from),
             }
             return;
@@ -405,24 +487,20 @@ impl Node {
         let Some((&kind, rest)) = p.split_first() else { return };
         let Some(rest) = rest.strip_prefix(MAGIC) else { return };
         match kind {
-            T_PROBE if rest.len() == 8 && rest != self.shared.device_id.to_be_bytes() => {
-                let c = self.shared.config.lock();
-                if c.host.share.is_none() && c.host.play.is_none() {
-                    return;
+            T_PROBE if rest.len() == 8 && rest != self.shared.config.lock().device_id.to_be_bytes() => {
+                if let Some(r) = self.introduction() {
+                    let _ = self.shared.socket.send_to(&r, from);
                 }
-                let mut r = vec![T_HERE];
-                r.extend(MAGIC);
-                r.extend(self.shared.device_id.to_be_bytes());
-                r.push(!c.pin.is_empty() as u8);
-                r.extend(c.name.bytes().take(64));
-                let _ = self.shared.socket.send_to(&r, from);
             }
             T_HERE if rest.len() >= 9 => {
                 let id = u64::from_be_bytes(rest[..8].try_into().unwrap());
                 let name = String::from_utf8_lossy(&rest[9..]).chars().filter(|c| !c.is_control()).collect();
+                if id == self.shared.config.lock().device_id {
+                    return; // our own announcement
+                }
                 let mut peers = self.peers.lock();
                 if peers.len() < 64 || peers.contains_key(&id) {
-                    peers.insert(id, (Peer { name, addr: from.to_string(), needs_code: rest[8] != 0 }, Instant::now()));
+                    peers.insert(id, (Peer { id, name, addr: from.to_string(), needs_code: rest[8] & 1 != 0, shares: rest[8] & 2 != 0, accepts: rest[8] & 4 != 0 }, Instant::now()));
                 }
             }
             T_HELLO if rest.len() > 4 => self.on_hello(rest, from),
@@ -430,7 +508,7 @@ impl Node {
             T_REFUSE if rest.len() >= 4 => {
                 let id = u32::from_be_bytes(rest[..4].try_into().unwrap());
                 let ours = matches!(&*self.link.lock(), Some(Link { phase: Phase::Pairing { id: i, .. }, .. }) if *i == id);
-                if ours {
+                if ours && !self.turned_away() {
                     self.fail("The other device is refusing new pairings for a minute after too many wrong codes");
                 }
             }
@@ -508,6 +586,11 @@ impl Node {
         let Some(p) = pairing.take() else { return };
         let ok = p.finish(&rest[36..36 + SPAKE], id).ok().filter(|k| same(&k.confirm, &rest[4..36]));
         let Some(keys) = ok else {
+            if l.switched {
+                drop(link);
+                self.turned_away();
+                return;
+            }
             if l.ever_connected && l.failures > 0 {
                 // Another device may have taken over the old address, so keep
                 // looking for the right one.
@@ -552,6 +635,91 @@ impl Node {
         p.0.addr.parse().ok()
     }
 
+    /// A source we switched to by ourselves refused us. Leave it alone for a while
+    /// instead of bothering the user, who never asked for it.
+    fn turned_away(&self) -> bool {
+        let mut link = self.link.lock();
+        let Some(l) = link.as_mut().filter(|l| l.switched) else { return false };
+        if let Some((id, _)) = &l.device {
+            l.shunned.insert(*id, Instant::now() + Duration::from_secs(120));
+        }
+        l.retry(Instant::now());
+        true
+    }
+
+    /// Keeps the link on a source that works. The rule: stay with the current one
+    /// for as long as it can be reached at any address, and move to another known
+    /// one only when it can't. Never move back unasked.
+    fn follow_source(&self, l: &mut Link, now: Instant) {
+        let healthy = matches!(&l.phase, Phase::Running(s) if !s.is_quiet() && !s.closed.load(Relaxed));
+        if !l.ever_connected || healthy {
+            l.lost = None;
+            l.other_heard = None;
+            return;
+        }
+        let left = matches!(&l.phase, Phase::Running(s) if s.said_bye());
+        let (since, bye) = *l.lost.get_or_insert((now, false));
+        if left && !bye {
+            l.lost = Some((since, true));
+        }
+        let gone_for = now.duration_since(since);
+        // Look around often at first, then sparingly.
+        let every = Duration::from_millis(if gone_for < Duration::from_secs(60) { 400 } else { 2000 });
+        if now.duration_since(l.last_scan) > every {
+            l.last_scan = now;
+            self.scan();
+        }
+        let Some((current, _)) = l.device.clone() else { return };
+        let usable = |p: &Peer| (l.req.listen.is_none() || p.shares) && (l.req.talk.is_none() || p.accepts);
+        let peers = self.peers.lock();
+        let shunned = |id: &u64| l.shunned.get(id).is_some_and(|t| *t > now);
+        // Answers to scans made since we lost it. Older ones prove nothing.
+        let seen = |id: &u64| peers.get(id).filter(|(p, at)| *at > since && now.duration_since(*at) < Duration::from_secs(3) && usable(p) && !shunned(id));
+        if seen(&current).is_some() {
+            l.other_heard = None;
+            // It is there but the link is dead, so the app was restarted.
+            let dead = matches!(&l.phase, Phase::Running(s) if s.is_quiet()) && now.duration_since(since) > Duration::from_millis(2500);
+            if dead {
+                if let Phase::Running(s) = &l.phase {
+                    s.close();
+                }
+                l.phase = Phase::Waiting;
+                l.next_try = now;
+            } else if matches!(l.phase, Phase::Waiting) && l.failures > 0 {
+                l.next_try = l.next_try.min(now + Duration::from_millis(200));
+            }
+            return;
+        }
+        // Changing networks takes a computer a few seconds. A goodbye doesn't.
+        let patience = Duration::from_millis(if l.lost.is_some_and(|x| x.1) { 1200 } else { 5000 });
+        let next = self.known.lock().iter().filter(|k| k.id != current).find_map(|k| seen(&k.id).map(|(p, _)| (k.clone(), p.clone())));
+        // Silence proves nothing while this device itself is offline, and just
+        // after it returns the first to answer is only the quickest. So hear the
+        // other source for a while before concluding that ours is gone.
+        let Some((k, p)) = next else {
+            l.other_heard = None;
+            return;
+        };
+        let alone = now.duration_since(*l.other_heard.get_or_insert(now));
+        if !l.req.auto_switch || gone_for < patience || alone < patience.min(Duration::from_millis(1600)) {
+            return;
+        }
+        let Ok(addr) = p.addr.parse() else { return };
+        drop(peers);
+        if let Phase::Running(s) = &l.phase {
+            s.close();
+        }
+        l.req.pin = k.pin;
+        l.addr = addr;
+        l.device = Some((k.id, p.name));
+        l.phase = Phase::Waiting;
+        l.next_try = now;
+        l.failures = 0;
+        l.switched = true;
+        l.other_heard = None;
+        l.lost = Some((now, false)); // a fresh start for the new one
+    }
+
     fn fail(&self, why: &str) {
         *self.link.lock() = None;
         *self.failure.lock() = Some(why.into());
@@ -589,6 +757,10 @@ impl Node {
                 s.tick(now);
                 if s.closed.load(Relaxed) {
                     n.sessions.lock().remove(&s.id);
+                    let mut r = n.retired.lock();
+                    r.push_front(s.clone());
+                    r.truncate(8);
+                    drop(r);
                     n.shared.stop_audio(s);
                 }
             }
@@ -613,6 +785,7 @@ impl Node {
     fn tick_link(&self, now: Instant) {
         let mut link = self.link.lock();
         let Some(l) = link.as_mut() else { return };
+        self.follow_source(l, now);
         let mut fatal = None;
         match &mut l.phase {
             Phase::Waiting if now >= l.next_try => {
@@ -646,7 +819,11 @@ impl Node {
                     l.ever_connected = true;
                     l.failures = 0;
                     l.addr = *s.peer.lock();
-                    l.device = Some((*s.peer_device.lock(), s.peer_name.lock().clone()));
+                    let (id, name) = (*s.peer_device.lock(), s.peer_name.lock().clone());
+                    if self.known.lock().first().map(|k| k.id) != Some(id) {
+                        remember(&mut self.known.lock(), Known { id, name: name.clone(), pin: l.req.pin.clone() });
+                    }
+                    l.device = Some((id, name));
                 }
                 if s.closed.load(Relaxed) {
                     if live {

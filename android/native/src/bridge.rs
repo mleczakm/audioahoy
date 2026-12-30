@@ -31,6 +31,7 @@ impl From<Source> for CaptureSource {
 
 #[derive(Deserialize)]
 struct Host {
+    device: u64,
     name: String,
     pin: String,
     share: Option<Source>,
@@ -46,6 +47,8 @@ struct Connect {
     talk: Option<Source>,
     quality: usize,
     latency: LatencyMode,
+    switch: bool,
+    known: Vec<Known>,
 }
 
 fn text(env: &mut JNIEnv, s: &JString) -> Result<String> {
@@ -70,6 +73,7 @@ pub extern "system" fn Java_app_soundferry_Native_configure(mut env: JNIEnv, _: 
     let r = (|| {
         let h: Host = serde_json::from_str(&text(&mut env, &json)?)?;
         let cfg = NodeConfig {
+            device_id: h.device,
             name: h.name,
             pin: h.pin,
             web: None,
@@ -98,6 +102,7 @@ pub extern "system" fn Java_app_soundferry_Native_connect(mut env: JNIEnv, _: JC
         let c: Connect = serde_json::from_str(&text(&mut env, &json)?)?;
         let cfg = preset(c.quality, c.latency.is_low());
         let node = NODE.lock().clone().context("not started")?;
+        node.set_known(c.known);
         node.connect(ConnectRequest {
             addr: c.addr,
             pin: c.pin,
@@ -105,6 +110,7 @@ pub extern "system" fn Java_app_soundferry_Native_connect(mut env: JNIEnv, _: JC
             playback: PlaybackTarget::Default,
             talk: c.talk.map(|s| (cfg, s.into())),
             latency: c.latency,
+            auto_switch: c.switch,
         })
     })();
     report(&mut env, r)

@@ -33,6 +33,7 @@ A connection belongs to the two devices, not to their addresses. When either add
 
 - **Moving between mesh points:** choose the **Roaming** delay to hear no gap. It keeps three seconds of sound in reserve and fills in what was missed. With the other settings, sound pauses until the phone is back online.
 - **Leaving and coming back:** after more than a minute away, SoundFerry reconnects by itself when the device rejoins, even at a new address. Keep the app running.
+- **Several computers:** your phone remembers the ones you have connected to. If the one you're listening to goes to sleep or is turned off, the phone moves to another that is awake, usually within 5 to 10 seconds. It never leaves a computer that still answers, even if that computer changes its address or the other one starts up later. Turn this off with **If it goes away, switch to another one I've used**.
 - Both devices must be on the same local network. Some mesh systems put guests or 2.4 GHz devices on a separate one.
 
 ## When sound devices misbehave

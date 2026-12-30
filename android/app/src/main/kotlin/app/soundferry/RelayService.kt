@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -27,6 +29,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import org.json.JSONObject
 import java.io.IOException
@@ -46,6 +49,11 @@ class RelayService : Service() {
     private var projection: MediaProjection? = null
     @Volatile private var recording = false
     private var shownText = ""
+    private var lostAt: Long? = null
+
+    private val screenOn = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = Native.networkChanged()
+    }
     /** Set once the socket has been tied to Wi-Fi; see [tieToWifi]. */
     private var tied = false
 
@@ -97,6 +105,7 @@ class RelayService : Service() {
         @SuppressLint("WakelockTimeout")
         wake = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "soundferry:relay").apply { setReferenceCounted(false); acquire() }
+        registerReceiver(screenOn, IntentFilter(Intent.ACTION_SCREEN_ON))
         getSystemService(ConnectivityManager::class.java)
             .registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifiWatch, handler)
     }
@@ -146,15 +155,19 @@ class RelayService : Service() {
         override fun run() {
             val s = JSONObject(Native.status())
             val link = s.optString("link", "Idle")
+            s.optJSONArray("known")?.let { if (it.length() > 0) settings.known = it.toString() }
             val sessions = s.optJSONArray("sessions")
             val n = sessions?.length() ?: 0
             if (n == 0 && !settings.hosting && (link == "Idle" || link == "Failed")) {
                 stopSelf()
                 return
             }
-            // Away from home: let the phone sleep. Joining Wi-Fi wakes us.
+            // Nothing to play for half an hour: let the phone sleep. Joining Wi-Fi
+            // or turning the screen on starts the search again.
+            if (link != "Reconnecting") lostAt = null else if (lostAt == null) lostAt = SystemClock.elapsedRealtime()
+            val asleep = lostAt?.let { SystemClock.elapsedRealtime() - it > 30 * 60_000 } == true
             @SuppressLint("WakelockTimeout")
-            if (link == "Reconnecting" && n == 0 && !settings.hosting) wake?.release() else wake?.acquire()
+            if (asleep && !settings.hosting) wake?.release() else wake?.acquire()
             val text = when {
                 link == "Reconnecting" -> "Connection lost. Trying again..."
                 n == 1 -> "Connected to ${sessions!!.getJSONObject(0).optString("peer")}"
@@ -238,6 +251,7 @@ class RelayService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(screenOn)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(wifiWatch)
         handler.removeCallbacksAndMessages(null)
         stopRecording()

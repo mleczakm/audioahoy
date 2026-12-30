@@ -305,7 +305,13 @@ impl Run {
     fn on_request(&mut self, i: usize, r: Request) {
         let c = &mut self.clients[i];
         match r {
-            Request::Ping { n } => say(c, &format!(r#"{{"t":"pong","n":{n}}}"#)),
+            Request::Ping { n } => {
+                // A browser can't search the network, so keep it informed of every
+                // address where it may find us later.
+                let port = self.socket.local_addr().map_or(0, |a| a.port());
+                let at: Vec<_> = own_addresses().map(|ip| format!("{ip}:{port}")).collect();
+                say(c, &serde_json::json!({ "t": "pong", "n": n, "at": at }).to_string());
+            }
             Request::Bye => c.rtc.disconnect(),
             Request::Start { .. } if c.link.is_some() => {}
             Request::Start { name, listen, talk } => {
@@ -382,6 +388,13 @@ fn new_client(id: &WebIdentity, theirs: String, to: SocketAddr, from: SocketAddr
         ..Default::default()
     });
     Some(Client { rtc, from, to, control, data, began: now, last_rx: now, next: now, link: None })
+}
+
+fn own_addresses() -> impl Iterator<Item = Ipv4Addr> {
+    if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter_map(|i| match i.ip() {
+        IpAddr::V4(a) if a.is_private() || a.is_link_local() => Some(a),
+        _ => None,
+    }).take(6)
 }
 
 /// Which of our addresses a packet from `peer` arrived at.

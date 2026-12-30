@@ -6,6 +6,9 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub device_id: u64,
+    pub known: Vec<Known>,
+    pub auto_switch: bool,
     pub name: String,
     /// Ask others for `pin`. Off by default: this is meant for home networks.
     pub code_on: bool,
@@ -39,6 +42,9 @@ impl Default for Settings {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "My computer".into());
         Self {
+            device_id: new_device_id(),
+            known: vec![],
+            auto_switch: true,
             name,
             code_on: false,
             pin: new_pin(),
@@ -108,6 +114,7 @@ impl Settings {
 
     pub fn node_config(&self) -> NodeConfig {
         NodeConfig {
+            device_id: self.device_id,
             name: self.name.clone(),
             pin: if self.code_on { self.pin.clone() } else { String::new() },
             web: self.web.clone().filter(|_| self.web_on),
@@ -128,6 +135,7 @@ impl Settings {
             playback: self.output.clone(),
             talk: self.talk.then(|| (cfg, self.talk_source.clone())),
             latency: self.latency,
+            auto_switch: self.auto_switch,
         }
     }
 }

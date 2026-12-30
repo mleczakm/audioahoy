@@ -132,6 +132,7 @@ fn describe(c: &StreamCfg) -> String {
 impl App {
     fn new(node: Arc<Node>, set: Settings, error: Option<String>) -> Self {
         node.set_volume(set.volume);
+        node.set_known(set.known.clone());
         let b = node.backend().clone();
         Self {
             saved: set.clone(), set, changed: None, sources: b.capture_sources(), targets: b.playback_targets(),
@@ -231,6 +232,7 @@ impl App {
                 ui.checkbox(&mut self.set.talk, "Send it sound from");
                 ui.add_enabled_ui(self.set.talk, |ui| pick(ui, "talk", &mut self.set.talk_source, &self.sources));
                 let q: Vec<_> = PRESETS.iter().enumerate().map(|(i, p)| (i, p.label.to_string())).collect();
+                ui.checkbox(&mut self.set.auto_switch, "If it goes away, switch to another one I've used");
                 ui.label(RichText::new("Quality").color(DIM));
                 pick(ui, "quality", &mut self.set.quality, &q);
             });
@@ -351,6 +353,9 @@ impl eframe::App for App {
             if shade.should_close() {
                 self.show_qr = false;
             }
+        }
+        if st.known != self.set.known {
+            self.set.known = st.known.clone();
         }
         if self.set != self.saved {
             // Wait for typing and dragging to settle before applying.

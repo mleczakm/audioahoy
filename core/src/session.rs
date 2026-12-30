@@ -62,6 +62,7 @@ pub(crate) struct Session {
     pub peer_name: Mutex<String>,
     pub peer_device: Mutex<u64>,
     pub closed: AtomicBool,
+    bye: AtomicBool,
     pub error: Mutex<Option<String>>,
     /// Client: the host accepted. Host: the client asked to start.
     pub live: AtomicBool,
@@ -113,6 +114,7 @@ impl Session {
             peer_name: Mutex::new(String::new()),
             peer_device: Mutex::new(0),
             closed: AtomicBool::new(false),
+            bye: AtomicBool::new(false),
             error: Mutex::new(None),
             live: AtomicBool::new(false),
             shared,
@@ -181,6 +183,20 @@ impl Session {
         self.quiet_for() > QUIET
     }
 
+    pub fn said_bye(&self) -> bool {
+        self.bye.load(Relaxed)
+    }
+
+    /// The other side still uses a link we have closed, probably because it was
+    /// asleep at the time.
+    pub fn goodbye_again(&self, counter: u64, pkt: &mut [u8], from: SocketAddr) {
+        let ours = matches!(self.opener.lock().open(counter, pkt), Ok((body, _)) if body.first() != Some(&M_BYE));
+        if ours && !self.said_bye() {
+            *self.peer.lock() = from;
+            self.send(M_BYE, &[]);
+        }
+    }
+
     /// Finds the peer again after either side, or both, changed address. A ping
     /// goes to the last known address and to the whole local network. Only the
     /// real peer can decrypt it, and its answer tells us where it is now.
@@ -238,7 +254,10 @@ impl Session {
                 let old = self.rtt_us.load(Relaxed);
                 self.rtt_us.store(if old == 0 { rtt } else { old - old / 8 + rtt / 8 }, Relaxed);
             }
-            M_BYE => self.closed.store(true, Relaxed),
+            M_BYE => {
+                self.bye.store(true, Relaxed);
+                self.closed.store(true, Relaxed);
+            }
             _ => {}
         }
         true
@@ -291,7 +310,8 @@ impl Session {
         if error.is_none() {
             self.live.store(true, Relaxed);
         }
-        let ack = Ack { name: self.shared.config.lock().name.clone(), device: self.shared.device_id, error };
+        let (name, device) = { let c = self.shared.config.lock(); (c.name.clone(), c.device_id) };
+        let ack = Ack { name, device, error };
         self.send(M_ACK, &serde_json::to_vec(&ack).unwrap());
     }
 

@@ -2,6 +2,7 @@ package app.soundferry
 
 import android.content.Context
 import android.os.Build
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
 
@@ -19,6 +20,16 @@ class Settings(context: Context) {
     var quality: Int
         get() = p.getInt("quality", 1)
         set(v) = p.edit().putInt("quality", v).apply()
+
+    /** Move to another source used before when this one goes away. */
+    var autoSwitch: Boolean by Flag("autoSwitch", true)
+    /** Sources used before, as the core reports them. */
+    var known: String by Text("known", "[]")
+
+    /** Permanent identity, so others recognise this phone at any address. */
+    val deviceId: Long
+        get() = p.getLong("deviceId", 0).takeIf { it != 0L }
+            ?: ((SecureRandom().nextLong() ushr 11) or 1).also { p.edit().putLong("deviceId", it).apply() }
 
     var share: Boolean by Flag("share", false)
     var shareSource: String by Text("shareSource", "mic")
@@ -39,6 +50,7 @@ class Settings(context: Context) {
     val hosting get() = share || accept
 
     fun hostJson(): String = JSONObject()
+        .put("device", deviceId)
         .put("name", Build.MODEL)
         .put("pin", if (codeOn) pin else "")
         .put("share", if (share) shareSource else JSONObject.NULL)
@@ -51,6 +63,8 @@ class Settings(context: Context) {
         .put("pin", addrPin)
         .put("listen", listen)
         .put("talk", if (talk) talkSource else JSONObject.NULL)
+        .put("switch", autoSwitch)
+        .put("known", JSONArray(known))
         .put("quality", quality)
         .put("latency", latency)
         .toString()

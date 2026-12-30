@@ -114,6 +114,7 @@ class MainActivity : Activity() {
             toggle("Listen to it on this phone", settings.listen) { on, _ -> settings.listen = on }
             toggle("Send it this phone's sound", settings.talk) { on, _ -> settings.talk = on }
             choice(SOURCES.map { it.second }, SOURCES.indexOfFirst { it.first == settings.talkSource }) { settings.talkSource = SOURCES[it].first }
+            toggle("If it goes away, switch to another one I’ve used", settings.autoSwitch) { on, _ -> settings.autoSwitch = on }
             label("Quality", DIM)
             choice(Native.presets().split("\n"), settings.quality) { settings.quality = it }
             label("Delay", DIM)

@@ -27,6 +27,8 @@ const HELP: &str = "SoundFerry: send sound between your devices over the local n
       --listen yes|no           hear the other device (default: yes)
       --output default|mic|DEVICE
       --talk mic|system|silent|DEVICE         send this computer's audio too
+      --switch yes|no           if it goes away, move to another source used before
+                                (default: yes)
       --quality 1-6             see 'soundferry devices' (default: 2)
   soundferry scan               find devices on this network
   soundferry devices            list audio devices and quality levels
@@ -126,6 +128,7 @@ fn main() -> Result<()> {
                 _ => bail!("--latency is low, balanced, stable or roaming"),
             },
             "--pin" => { s.code_on = true; s.pin = v.clone(); s.addr_pin = v }
+            "--switch" => s.auto_switch = v == "yes",
             "--web" => s.web_on = v == "yes",
             "--name" => s.name = v,
             "--port" => port = v.parse().context("--port needs a number")?,
@@ -144,6 +147,7 @@ fn main() -> Result<()> {
     }
 
     let node = Node::start(backend, s.node_config(), port)?;
+    node.set_known(s.known.clone());
     if cmd == "scan" {
         for _ in 0..3 {
             node.scan();
@@ -172,6 +176,13 @@ fn main() -> Result<()> {
     while !quit.load(Relaxed) {
         std::thread::sleep(Duration::from_millis(500));
         let st = node.status();
+        if st.known != s.known {
+            // Load again first: the window may have saved changes meanwhile.
+            s.known = st.known.clone();
+            let mut saved = Settings::load();
+            saved.known = s.known.clone();
+            saved.save();
+        }
         if cmd == "connect" && shown != Some(st.link) {
             shown = Some(st.link);
             println!("{:?}", st.link);
